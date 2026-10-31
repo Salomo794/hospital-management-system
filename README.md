@@ -58,10 +58,11 @@ Important optional settings:
 | `TEST_DATABASE_URL` | none | Optional dedicated MySQL database for isolated test runs |
 | `APP_TIMEZONE` | `Africa/Kigali` | IANA zone the hospital operates in; see [Timezones](#timezones) |
 | `ALLOW_SIMULATED_PAYMENTS` | `false` | Enables demo portal payments only when `NODE_ENV` is `development` or `test` |
-| `AI_PROVIDER_ENABLED` | `false` | Explicit opt-in before general messages are sent to local Ollama |
-| `AI_OLLAMA_URL` | `http://127.0.0.1:11434` | Base URL for the local Ollama service |
-| `AI_MODEL` | `qwen2.5:1.5b` | Ollama model name; pull it with `ollama pull qwen2.5:1.5b` |
-| `AI_TIMEOUT_MS` | `60000` | Maximum wait for a local AI response |
+| `AI_PROVIDER_ENABLED` | `false` | Explicit opt-in before general messages are sent to the configured AI provider |
+| `AI_BASE_URL` | `https://api.openai.com/v1` | AI provider base URL; the assistant calls `<base>/chat/completions` |
+| `AI_API_KEY` | none | API key for the AI provider; the OpenAI key starts with `sk-` |
+| `AI_MODEL` | `gpt-4o-mini` | AI model name for the provider |
+| `AI_TIMEOUT_MS` | `60000` | Maximum wait for an AI response |
 | `PUBLIC_URL` | `http://localhost:3000` | Public client address used to build password reset links |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | none / `587` / `false` | Outbound mail server; `SMTP_USER` and `SMTP_PASS` are also required |
 | `SMTP_FROM` | derived from `SMTP_HOST` | Optional `From` address for reset email |
@@ -75,7 +76,7 @@ To use a non-default API port during client development, create `client/.env.loc
 VITE_API_PROXY_TARGET=http://localhost:5001
 ```
 
-The assistant's hospital lookups continue to run through the app's authenticated, role-checked database queries. To enable conversational responses, install Ollama, pull the configured model (`ollama pull qwen2.5:1.5b`), and set `AI_PROVIDER_ENABLED=true` in `server/.env`. The assistant uses local Ollama and keeps recent general-chat messages for follow-ups. Hospital database results are excluded from chat history and are never sent to the model. Do not enter patient identifiers or clinical details. General AI responses are not for clinical decisions.
+The assistant's hospital lookups continue to run through the app's authenticated, role-checked database queries. To enable conversational responses, set `AI_PROVIDER_ENABLED=true` in `server/.env` and configure the provider (`AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`). The assistant uses the configured provider's chat-completions API and keeps recent general-chat messages for follow-ups. Hospital database results are excluded from chat history and are never sent to the model. Do not enter patient identifiers or clinical details. General AI responses are not for clinical decisions.
 
 ### 3. Initialize the database
 

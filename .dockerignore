@@ -21,7 +21,4 @@ Caddyfile
 README.md
 SECURITY.md
 docs/
-client/vite.config.js
-client/vitest.config.js
-client/eslint.config.js
 server/test/

@@ -626,9 +626,11 @@ router.post('/chat', authenticate, async (req, res) => {
     });
   } catch (error) {
     console.error('AI Error:', error);
-    if (error.message.startsWith('Could not reach the local Ollama') ||
-        error.message.startsWith('Local AI request timed out') ||
-        error.message.startsWith('Ollama returned')) {
+    if (
+      error.message.startsWith('AI assistant provider returned') ||
+      error.message.startsWith('AI assistant request timed out') ||
+      error.message.startsWith('Could not reach the AI assistant provider')
+    ) {
       return res.status(503).json({ response: error.message, data: null, general_ai: false });
     }
     res.status(500).json({ response: 'Sorry, I encountered an error processing your request. Please try again.', data: null });
