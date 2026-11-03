@@ -4,6 +4,7 @@ const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validateAppointment } = require('../middleware/validation');
 const { ApiError, asyncHandler, getPagination, isDateOnly, isTodayOrFuture, parseInteger, withTransaction } = require('../utils/http');
+const { isUniqueViolation } = require('../utils/dbErrors');
 const { randomUUID, generateRecordNumber } = require('../utils/ids');
 const { buildSlots } = require('../utils/schedule');
 
