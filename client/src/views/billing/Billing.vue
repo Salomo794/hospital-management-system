@@ -11,7 +11,12 @@
         <input type="date" v-model="fromDate" @change="page = 1; loadBills()" />
         <input type="date" v-model="toDate" @change="page = 1; loadBills()" />
       </div>
-      <button class="btn btn-primary" @click="openNewBillModal">+ New Bill</button>
+      <div class="page-header-actions">
+        <button class="btn btn-secondary" :disabled="exporting" @click="exportBills">
+          {{ exporting ? 'Exporting...' : 'Export CSV' }}
+        </button>
+        <button class="btn btn-primary" @click="openNewBillModal">+ New Bill</button>
+      </div>
     </div>
 
     <div class="billing-stats">
@@ -218,6 +223,7 @@ export default {
     const limit = ref(20)
     const summary = ref({ unpaid_count: 0, pending_amount: 0, collected_today: 0 })
     const loading = ref(false)
+    const exporting = ref(false)
     const statusFilter = ref('')
     const fromDate = ref('')
     const toDate = ref('')
@@ -372,6 +378,39 @@ export default {
     }
 
     let billsRequestId = 0
+    // Downloads the filtered list as a CSV. It goes through axios rather than a
+    // plain link so the sign-in token is attached; the server also writes an
+    // audit row for every export.
+    const exportBills = async () => {
+      exporting.value = true
+      try {
+        const params = {}
+        if (statusFilter.value) params.status = statusFilter.value
+        if (fromDate.value) params.from_date = fromDate.value
+        if (toDate.value) params.to_date = toDate.value
+        const response = await axios.get('/api/billing/export.csv', { params, responseType: 'blob' })
+        const url = URL.createObjectURL(response.data)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `bills-${new Date().toISOString().slice(0, 10)}.csv`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        URL.revokeObjectURL(url)
+      } catch (error) {
+        // A blob response hides the JSON error body, so say something general
+        // unless the server's limit message can be read.
+        let message = 'Failed to export bills'
+        try {
+          const text = await error.response?.data?.text?.()
+          if (text) message = JSON.parse(text).message || message
+        } catch { /* keep the general message */ }
+        toast.error(message)
+      } finally {
+        exporting.value = false
+      }
+    }
+
     const loadBills = async () => {
       const requestId = ++billsRequestId
       loading.value = true
@@ -406,6 +445,8 @@ export default {
       page,
       limit,
       loading,
+      exporting,
+      exportBills,
       statusFilter,
       fromDate,
       toDate,
