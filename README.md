@@ -194,7 +194,7 @@ The CSV needs `medicine_a,medicine_b,severity,description,clinical_management`. 
 
 **5. Turn on multi-factor authentication for staff.** Authenticator-app (TOTP) sign-in is implemented: any account can enable it from the profile menu, and the sign-in then asks for a code (`/api/auth/mfa/setup`, `/verify`, `/disable`, `/login/mfa`). It is opt-in per account and is not yet mandatory for any role, so an administrator who has not enabled it still sits behind a password alone. Make enabling it part of onboarding for administrators and doctors until enforcement is added.
 
-**6. Decide on database encryption at rest.** Backups are encrypted; the live database is not. That needs SQLCipher and a native rebuild, which is a deliberate deployment decision rather than something to slip in silently.
+**6. Provide database encryption at rest.** Backups are encrypted by the application; the live MySQL database is not. Encryption at rest has to come from the MySQL host: a managed service with storage encryption enabled, or InnoDB tablespace encryption / an encrypted volume on a self-hosted server. Confirm it is on and test a restore before real patient data goes in.
 
 ## Tests
 
@@ -213,6 +213,7 @@ The API integration tests run against a dedicated MySQL test database, so they n
 | `server/test/safety-provenance.test.js` | Interaction-data provenance, CSV import, and refusal of a bad dataset |
 | `server/test/password-reset.test.js` | Reset requests, enumeration resistance, token lifetime, session revocation, mail failure |
 | `server/test/password-policy.test.js` | Shared password rules and client/server policy parity |
+| `server/test/billing-export.test.js` | Bill CSV export: role limits, filters, spreadsheet-formula protection, audit row |
 
 The client suite runs under Vitest in jsdom. It concentrates on the pure logic that a broken component would hide rather than on snapshot-heavy rendering:
 
@@ -234,7 +235,7 @@ All endpoints are under `/api`:
 - `/patients`, `/doctors`, `/appointments`
 - `/emr`, `/prescriptions`
 - `/pharmacy`, `/procurement`, `/laboratory`
-- `/billing`, `/reports`, `/audit`
+- `/billing` (including `GET /billing/export.csv`, which accepts the same `status`, `patient_id`, `from_date` and `to_date` filters as the list, is capped at 10,000 rows, and is audited), `/reports`, `/audit`
 - `/notifications`, `/admissions`
 - `/audit` for the admin-only activity trail
 - `/ai`, `/smart`

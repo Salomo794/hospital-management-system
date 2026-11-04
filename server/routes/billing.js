@@ -30,6 +30,7 @@ const { recordAudit, pick } = require('../utils/audit');
 const { money, recalculateBillPayment } = require('../utils/bills');
 const { readPatientData, readPatientDataInBulk, writePatientData } = require('../middleware/rateLimit');
 const { zonedDate, zonedDayRange } = require('../config/time');
+const { toCsv } = require('../utils/csv');
 
 const BILLING_ROLES = ['admin', 'receptionist'];
 const BILL_STATUSES = ['pending', 'partial', 'paid', 'cancelled'];
@@ -273,6 +274,73 @@ router.post('/:id/mobile-money', authenticate, authorize(...BILLING_ROLES), writ
     // rather than created, and nothing counts towards the bill until then.
     message: 'Approval request sent. Waiting for the customer to authorise it on their phone.',
   });
+}));
+
+// CSV export of bills, with the same filters as the list. Declared before
+// '/:id' so "export.csv" is not read as a bill id. It sits behind the bulk
+// limiter and writes an audit row, because an export is the one read that
+// copies many patients' financial records out of the system at once.
+const EXPORT_ROW_LIMIT = 10000;
+router.get('/export.csv', authenticate, authorize(...BILLING_ROLES), readPatientDataInBulk, asyncHandler(async (req, res) => {
+  const { status, patient_id, from_date, to_date } = req.query;
+  if (status && !BILL_STATUSES.includes(status)) throw new ApiError(400, 'Invalid bill status');
+  for (const [name, value] of Object.entries({ from_date, to_date })) {
+    if (value && !isDateOnly(value)) throw new ApiError(400, `${name} must use YYYY-MM-DD`);
+  }
+  if (from_date && to_date && from_date > to_date) throw new ApiError(400, 'from_date cannot be after to_date');
+
+  let where = 'WHERE 1=1';
+  const params = [];
+  if (status) { where += ' AND b.payment_status = ?'; params.push(status); }
+  if (patient_id) {
+    where += ' AND b.patient_id = ?';
+    params.push(parseInteger(patient_id, 'patient_id', { min: 1 }));
+  }
+  if (from_date) { where += ' AND date(b.created_at) >= ?'; params.push(from_date); }
+  if (to_date) { where += ' AND date(b.created_at) <= ?'; params.push(to_date); }
+
+  // One extra row tells us whether the result was cut off, without a COUNT.
+  const [rows] = await pool.query(
+    `SELECT b.bill_number, b.created_at, p.mrn, p.first_name, p.last_name,
+            b.total_amount, b.discount, b.tax, b.net_amount, b.paid_amount,
+            b.payment_status, b.payment_method, b.insurance_claim_amount, b.due_date
+     FROM bills b JOIN patients p ON b.patient_id = p.id ${where}
+     ORDER BY b.created_at DESC LIMIT ?`,
+    [...params, EXPORT_ROW_LIMIT + 1]
+  );
+  if (rows.length > EXPORT_ROW_LIMIT) {
+    throw new ApiError(400, `Export is limited to ${EXPORT_ROW_LIMIT} bills; narrow the date range or status`);
+  }
+
+  const columns = [
+    { key: 'bill_number', label: 'Bill number' },
+    { key: 'created_at', label: 'Created (UTC)' },
+    { key: 'mrn', label: 'MRN' },
+    { key: 'first_name', label: 'First name' },
+    { key: 'last_name', label: 'Last name' },
+    { key: 'total_amount', label: 'Total' },
+    { key: 'discount', label: 'Discount' },
+    { key: 'tax', label: 'Tax' },
+    { key: 'net_amount', label: 'Net amount' },
+    { key: 'paid_amount', label: 'Paid' },
+    { key: 'payment_status', label: 'Status' },
+    { key: 'payment_method', label: 'Method' },
+    { key: 'insurance_claim_amount', label: 'Insurance claim' },
+    { key: 'due_date', label: 'Due date' },
+  ];
+
+  await recordAudit({
+    req,
+    action: 'billing.export',
+    table: 'bills',
+    summary: `Exported ${rows.length} bills as CSV`,
+    after: { count: rows.length, status: status || null, patient_id: patient_id || null, from_date: from_date || null, to_date: to_date || null },
+  });
+
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="bills-${zonedDate()}.csv"`);
+  res.set('Cache-Control', 'no-store');
+  res.send(toCsv(columns, rows));
 }));
 
 router.get('/:id', authenticate, authorize(...BILLING_ROLES), readPatientData, asyncHandler(async (req, res) => {

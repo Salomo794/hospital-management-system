@@ -68,3 +68,10 @@ Local verification on Node 22.23 (disposable SQLite database, demo seed only):
 ## Follow-up — 2026-10-30
 
 Both tracked project trees now use MySQL only; SQLite runtime code and the `better-sqlite3` dependency have been removed. The nested server suite passed all 129 tests against the dedicated `hms_test` schema. SQLite references in the original findings and verification record describe the earlier audit state only. The nested project was retained and converted rather than deleted. HMS-003's deployment concern remains: database-at-rest protection must be provided and verified by the MySQL host; backup encryption alone does not protect the live database.
+
+## Follow-up — 2026-11-03
+
+- Server suite run against MySQL 8.0 (all 157 tests passing) together with client lint, 274 client tests, the production build and `npm run audit` (0 vulnerabilities in production dependencies). The `qs` advisory in the server lockfile was resolved with `npm audit fix`.
+- HMS-003 is now framed correctly for MySQL: the live database is not encrypted by the application, so at-rest encryption must be provided and verified on the MySQL host (managed-service storage encryption, InnoDB tablespace encryption, or an encrypted volume). This remains open until verified in the real deployment.
+- Added a CSV export of bills (`GET /api/billing/export.csv`) behind the billing roles, the bulk-read limiter and the audit log, with spreadsheet-formula neutralisation.
+- Still open and not something code alone can close: an approved Rwanda mobile-money provider and its credentials (HMS-004), a licensed drug-interaction dataset, real TLS at the deployment boundary (HMS-007), and a tested backup restore.
