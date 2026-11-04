@@ -58,11 +58,11 @@ Important optional settings:
 | `TEST_DATABASE_URL` | none | Optional dedicated MySQL database for isolated test runs |
 | `APP_TIMEZONE` | `Africa/Kigali` | IANA zone the hospital operates in; see [Timezones](#timezones) |
 | `ALLOW_SIMULATED_PAYMENTS` | `false` | Enables demo portal payments only when `NODE_ENV` is `development` or `test` |
-| `AI_PROVIDER_ENABLED` | `false` | Explicit opt-in before general prompts are sent to an AI provider |
-| `AI_API_KEY` | none | Provider key; keep it only in `server/.env` or the hosting secret store |
-| `AI_MODEL` | `gpt-4o-mini` | Model name for an OpenAI-compatible chat-completions API |
-| `AI_CHAT_COMPLETIONS_URL` | OpenAI chat completions | Full provider endpoint URL |
-| `AI_TIMEOUT_MS` | `15000` | Maximum wait for a general AI response |
+| `AI_PROVIDER_ENABLED` | `false` | Explicit opt-in before general messages are sent to the configured AI provider |
+| `AI_BASE_URL` | `https://api.openai.com/v1` | AI provider base URL; the assistant calls `<base>/chat/completions` |
+| `AI_API_KEY` | none | API key for the AI provider; the OpenAI key starts with `sk-` |
+| `AI_MODEL` | `gpt-4o-mini` | AI model name for the provider |
+| `AI_TIMEOUT_MS` | `60000` | Maximum wait for an AI response |
 | `PUBLIC_URL` | `http://localhost:3000` | Public client address used to build password reset links |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | none / `587` / `false` | Outbound mail server; `SMTP_USER` and `SMTP_PASS` are also required |
 | `SMTP_FROM` | derived from `SMTP_HOST` | Optional `From` address for reset email |
@@ -76,7 +76,7 @@ To use a non-default API port during client development, create `client/.env.loc
 VITE_API_PROXY_TARGET=http://localhost:5001
 ```
 
-The assistant's hospital lookups continue to run through the app's authenticated, role-checked database queries. To enable general conversational responses, set `AI_PROVIDER_ENABLED=true`, `AI_API_KEY`, and (if needed) `AI_MODEL` / `AI_CHAT_COMPLETIONS_URL` in `server/.env`. Only the user's typed message is sent to that provider; patient records and lookup results are not included. Do not enter patient identifiers or clinical details. Review the provider's privacy and regulatory terms before enabling this with real hospital data. General AI responses are not for clinical decisions.
+The assistant's hospital lookups continue to run through the app's authenticated, role-checked database queries. To enable conversational responses, set `AI_PROVIDER_ENABLED=true` in `server/.env` and configure the provider (`AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`). The assistant uses the configured provider's chat-completions API and keeps recent general-chat messages for follow-ups. Hospital database results are excluded from chat history and are never sent to the model. Do not enter patient identifiers or clinical details. General AI responses are not for clinical decisions.
 
 ### 3. Initialize the database
 
@@ -147,6 +147,7 @@ Refusing in production is the point. Silently not sending would leave a user wai
 | `npm run client` | Run only the client |
 | `npm run db:setup` | Create/apply database schema and indexes |
 | `npm run db:seed` | Load demo fixtures |
+| `npm run admin:create` | Create the first administrator on a fresh (production) database |
 | `npm run db:backup` | Take a verified backup of the database |
 | `npm run db:interactions` | Load a real drug-interaction dataset |
 | `npm run build` | Build the production client |
@@ -191,9 +192,9 @@ The CSV needs `medicine_a,medicine_b,severity,description,clinical_management`. 
 
 **4. Enable backup encryption and move one copy offsite.** `BACKUP_ENCRYPTION_KEY` encrypts every backup with AES-256-GCM, which is what makes a copy safe to move to a share or an object store. `server/backups` sits beside the database, so a disk failure currently takes both. Point `--dir` at a network location, or copy from there. Store the key away from the repository: a backup that cannot be opened is not a backup.
 
-**5. Enable multi-factor authentication.** Not implemented. Every role, including administrator, sits behind a password alone.
+**5. Turn on multi-factor authentication for staff.** Authenticator-app (TOTP) sign-in is implemented: any account can enable it from the profile menu, and the sign-in then asks for a code (`/api/auth/mfa/setup`, `/verify`, `/disable`, `/login/mfa`). It is opt-in per account and is not yet mandatory for any role, so an administrator who has not enabled it still sits behind a password alone. Make enabling it part of onboarding for administrators and doctors until enforcement is added.
 
-**6. Decide on database encryption at rest.** Backups are encrypted; the live database is not. That needs SQLCipher and a native rebuild, which is a deliberate deployment decision rather than something to slip in silently.
+**6. Provide database encryption at rest.** Backups are encrypted by the application; the live MySQL database is not. Encryption at rest has to come from the MySQL host: a managed service with storage encryption enabled, or InnoDB tablespace encryption / an encrypted volume on a self-hosted server. Confirm it is on and test a restore before real patient data goes in.
 
 ## Tests
 
@@ -212,6 +213,7 @@ The API integration tests run against a dedicated MySQL test database, so they n
 | `server/test/safety-provenance.test.js` | Interaction-data provenance, CSV import, and refusal of a bad dataset |
 | `server/test/password-reset.test.js` | Reset requests, enumeration resistance, token lifetime, session revocation, mail failure |
 | `server/test/password-policy.test.js` | Shared password rules and client/server policy parity |
+| `server/test/billing-export.test.js` | Bill CSV export: role limits, filters, spreadsheet-formula protection, audit row |
 
 The client suite runs under Vitest in jsdom. It concentrates on the pure logic that a broken component would hide rather than on snapshot-heavy rendering:
 
@@ -233,7 +235,7 @@ All endpoints are under `/api`:
 - `/patients`, `/doctors`, `/appointments`
 - `/emr`, `/prescriptions`
 - `/pharmacy`, `/procurement`, `/laboratory`
-- `/billing`, `/reports`, `/audit`
+- `/billing` (including `GET /billing/export.csv`, which accepts the same `status`, `patient_id`, `from_date` and `to_date` filters as the list, is capped at 10,000 rows, and is audited), `/reports`, `/audit`
 - `/notifications`, `/admissions`
 - `/audit` for the admin-only activity trail
 - `/ai`, `/smart`
@@ -290,6 +292,19 @@ So a Rwandan market is **off by default**, with a reason that names the country,
 Also required: the sandbox base URL, the credential pair (plus an app id if one is issued), the country code, and the network codes for Rwanda — which are `mtn` and `atl` in this codebase, matching the two Rwandan networks already defined. Credentials belong in `server/.env`, which is gitignored; `server/.env.example` reserves the variable names.
 
 Provider access is behind a small adapter in `server/services/mobileMoney.js` (`initializeCharge`, `verifyCharge`, `verifyWebhook`), so adding another aggregator is a new adapter rather than a change to the billing routes.
+
+### Language and currency
+
+**Language.** The header has a language picker (English, Français, Kinyarwanda). The choice is stored in the browser and applied immediately. Strings live in `client/src/i18n/messages.js`; English is the source of truth and `tests/i18n.spec.js` fails if French or Kinyarwanda lose a key or a `{placeholder}`. To translate another screen, add its keys to all three tables and call `t('key')` in the component, as `Dashboard.vue` does. Dates use the browser's data for the chosen language and fall back to English where the browser has none for Kinyarwanda.
+
+**Currency.** Amounts are written by `client/src/utils/currency.js`. The default is USD, which is what the screens always showed. For a Rwandan deployment set these when building the client (for example in `client/.env.local` or the hosting build settings):
+
+```dotenv
+VITE_CURRENCY=RWF
+VITE_CURRENCY_LOCALE=en-US
+```
+
+RWF is written without decimals. The setting only changes how numbers are displayed; it does not convert stored amounts. Confirm what currency your existing billing records were entered in before switching an installation that already holds data.
 
 ### Passwords
 
@@ -407,12 +422,15 @@ NODE_ENV=production npm run server
 
 Use HTTPS, a strong `JWT_SECRET`, an explicit `CORS_ORIGINS` allowlist, encrypted database backups, and a process supervisor. MySQL credentials and `.env` files are intentionally excluded from Git.
 
+A production database starts empty and demo seeding is refused, so create the first administrator once with `npm run admin:create` (it prompts for a password; it never takes one on the command line). Production also requires MySQL over TLS (`DATABASE_SSL=true`).
+
+For step-by-step instructions covering Render, a self-hosted Docker Compose stack with automatic HTTPS (`docker-compose.yml`), and Vercel + Render, plus the go-live checklist and troubleshooting, see [docs/deployment.md](docs/deployment.md).
+
 ## Known limitations
 
-- The folder `hospital-management-system/` inside this repository is a stale duplicate of the root application. Nothing in CI, `render.yaml`, `vercel.json` or `start-hms.cmd` references it. It is retained pending approval to remove it.
 - Drug-interaction screening ships with a small demonstration dataset. Production refuses to start with it unless `ALLOW_DEMO_INTERACTIONS=true` is set. A licensed, maintained dataset must be loaded with `npm run db:interactions` and clinically reviewed before use.
-- Multi-factor authentication is not implemented for admin/doctor accounts despite the schema having `user_mfa` tables. Account lockout is rate-limiter based only.
-- The UI is English only; Kinyarwanda and French are not yet supported. Currency formatting is not yet one configurable setting.
+- Multi-factor authentication exists but is opt-in; it is not enforced for admin or doctor accounts. Account lockout is rate-limiter based only.
+- Only the sidebar, page header and dashboard are translated into French and Kinyarwanda (see [Language and currency](#language-and-currency)); every other screen is still English, as is text sent by the API. The Kinyarwanda strings need review by a native speaker before go-live.
 - Rwanda mobile money: Paystack does not offer MTN MoMo or Airtel Money in Rwanda and no Mukuru adapter exists. The mock provider is development-only. Real sandbox testing is required before claiming support.
 - AI/assistant outputs are labelled `unverified` and are generated from local data only; they are not clinically validated.
-- Client tests cover helper functions only; component and end-to-end browser tests are not yet present.
+- Client tests cover helpers, translations and the dashboard component; the other views and end-to-end browser tests are not yet covered.
