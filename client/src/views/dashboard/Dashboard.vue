@@ -305,7 +305,7 @@ export default {
       { key: 'pending', label: t('kpi.pending'), caption: t('kpi.pending.caption'), value: stats.value.pendingAppointments || 0, icon: 'clock', tone: 'amber', format: 'number', roles: ['admin', 'receptionist', 'doctor', 'nurse'] },
       { key: 'todayRevenue', label: t('kpi.todayRevenue'), caption: t('kpi.todayRevenue.caption'), value: stats.value.todayRevenue || 0, icon: 'dollar', tone: 'green', format: 'currency', roles: ['admin', 'receptionist'] },
       { key: 'monthlyRevenue', label: t('kpi.monthlyRevenue'), caption: t('kpi.monthlyRevenue.caption'), value: stats.value.monthlyRevenue || 0, icon: 'trending-up', tone: 'cyan', format: 'currency', roles: ['admin', 'receptionist'] },
-      { key: 'bills', label: t('kpi.bills'), caption: t('kpi.bills.caption'), value: stats.value.pendingBills || 0, icon: 'receipt', tone: 'red', attention: true, format: 'number', roles: ['admin', 'receptionist'] },
+      { key: 'bills', label: t('kpi.bills'), caption: Number(stats.value.pendingBillAmount) > 0 ? t('kpi.bills.amount', { amount: formatMoney(stats.value.pendingBillAmount, { whole: true }) }) : t('kpi.bills.caption'), value: stats.value.pendingBills || 0, icon: 'receipt', tone: 'red', attention: true, format: 'number', roles: ['admin', 'receptionist'] },
       { key: 'lab', label: t('kpi.lab'), caption: t('kpi.lab.caption'), value: stats.value.pendingLabOrders || 0, icon: 'flask', tone: 'violet', format: 'number', roles: ['admin', 'doctor', 'nurse', 'lab_technician'] },
       { key: 'stock', label: t('kpi.stock'), caption: t('kpi.stock.caption'), value: stats.value.lowStockMedications || 0, icon: 'alert-triangle', tone: 'orange', attention: true, format: 'number', roles: ['admin', 'pharmacist'] }
     ].filter(card => !card.roles || authStore.can(...card.roles)))
@@ -435,13 +435,29 @@ export default {
       loadDashboard(true)
     }
 
+    // Keep the figures current on a screen that stays open all day: refresh
+    // every five minutes, but only while the tab is visible, and catch up
+    // straight away when the tab comes back after being hidden.
+    const AUTO_REFRESH_MS = 5 * 60 * 1000
+    let refreshTimer = null
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || !lastUpdated.value) return
+      if (Date.now() - lastUpdated.value.getTime() >= AUTO_REFRESH_MS) refresh()
+    }
+
     onMounted(() => {
       clockTimer = setInterval(() => { clockTick.value = Date.now() }, 30000)
+      refreshTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') refresh()
+      }, AUTO_REFRESH_MS)
+      document.addEventListener('visibilitychange', onVisibility)
       loadDashboard()
     })
 
     onUnmounted(() => {
       if (clockTimer) clearInterval(clockTimer)
+      if (refreshTimer) clearInterval(refreshTimer)
+      document.removeEventListener('visibilitychange', onVisibility)
     })
 
     return {

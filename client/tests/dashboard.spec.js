@@ -54,6 +54,17 @@ describe('Dashboard', () => {
     expect(text).not.toContain('$1,850,000.00')
   })
 
+  it('shows the outstanding bill amount under the unpaid bills figure', async () => {
+    dashboard.stats.pendingBillAmount = 730000
+    try {
+      const { wrapper } = await mountAs('admin')
+      const bills = wrapper.findAll('.kpi-cell').find(c => c.text().includes('Unpaid Bills'))
+      expect(bills.text()).toContain('$730,000 outstanding')
+    } finally {
+      delete dashboard.stats.pendingBillAmount
+    }
+  })
+
   it('flags only the attention figures that are above zero', async () => {
     const { wrapper } = await mountAs('admin')
     const cells = wrapper.findAll('.kpi-cell')
