@@ -64,3 +64,10 @@ jobs:
       run: npm run build
     - name: Audit production dependencies
       run: npm run audit
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build Docker image
+      run: docker build -t hospital-management-system .

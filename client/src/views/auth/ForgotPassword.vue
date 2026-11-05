@@ -4,20 +4,20 @@
          fields; see the block of the same name in assets/styles.css. -->
     <div class="auth-card auth-surface">
       <div class="auth-head">
-        <h2>Reset your password</h2>
-        <p class="subtitle">Enter the email address you sign in with and we will send you a reset link.</p>
+        <h2>{{ t('auth.forgot.title') }}</h2>
+        <p class="subtitle">{{ t('auth.forgot.subtitle') }}</p>
       </div>
 
       <form v-if="!submitted" @submit.prevent="submit" novalidate>
         <div class="form-group" :class="{ 'has-error': touched && !email.trim() }">
-          <label for="reset-email">Email Address</label>
-          <input id="reset-email" type="email" v-model="email" placeholder="Enter your email" @blur="touched = true" />
-          <span class="field-error" v-if="touched && !email.trim()">Email is required</span>
+          <label for="reset-email">{{ t('auth.email') }}</label>
+          <input id="reset-email" type="email" v-model="email" :placeholder="t('auth.email.placeholder')" @blur="touched = true" />
+          <span class="field-error" v-if="touched && !email.trim()">{{ t('auth.email.required') }}</span>
         </div>
 
         <button type="submit" class="btn btn-primary btn-block" :disabled="loading">
           <span v-if="loading" class="btn-spinner"></span>
-          {{ loading ? 'Sending...' : 'Send reset link' }}
+          {{ loading ? t('auth.forgot.sending') : t('auth.forgot.send') }}
         </button>
       </form>
 
@@ -25,11 +25,11 @@
            cannot be used to discover which staff addresses are registered. -->
       <div v-else class="notice" role="status">
         <p>{{ message }}</p>
-        <p class="muted">If it does not arrive, check the spam folder, or ask an administrator to reset it for you.</p>
+        <p class="muted">{{ t('auth.forgot.spam') }}</p>
       </div>
 
       <div class="auth-foot">
-        <router-link to="/login">Back to sign in</router-link>
+        <router-link to="/login">{{ t('auth.backToSignIn') }}</router-link>
       </div>
     </div>
   </div>
@@ -39,11 +39,13 @@
 import { ref } from 'vue'
 import axios from 'axios'
 import { useToast } from '../../store/toast'
+import { useI18n } from '../../i18n'
 
 export default {
   name: 'ForgotPassword',
   setup() {
     const toast = useToast()
+    const { t } = useI18n()
     const email = ref('')
     const loading = ref(false)
     const touched = ref(false)
@@ -59,13 +61,13 @@ export default {
         message.value = data.message
         submitted.value = true
       } catch (e) {
-        toast.error(e.response?.data?.message || 'Could not send the reset link. Please try again.')
+        toast.error(e.response?.data?.message || t('auth.forgot.failed'))
       } finally {
         loading.value = false
       }
     }
 
-    return { email, loading, touched, submitted, message, submit }
+    return { email, loading, touched, submitted, message, submit, t }
   }
 }
 </script>

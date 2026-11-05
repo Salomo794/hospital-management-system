@@ -8,11 +8,13 @@
 #   caddy run                  # foreground
 #   caddy start                # background
 #
-# Replace `hms.example.org` with your real deployment hostname. Caddy obtains
-# and renews a certificate automatically via ACME (Let's Encrypt by default).
+# Set HMS_DOMAIN (your real hostname, e.g. hms.myhospital.rw) and ACME_EMAIL (a
+# real contact address) in the environment before starting Caddy, for example:
+#   HMS_DOMAIN=hms.myhospital.rw ACME_EMAIL=it@myhospital.rw caddy run
+# Caddy obtains and renews a certificate automatically via ACME (Let's Encrypt).
 
 {
-    email admin@example.org
+    email {$ACME_EMAIL}
     # Debug logging can be enabled per deployment:
     # log {
     #     output file /var/log/caddy/access.log
@@ -21,12 +23,12 @@
 }
 
 # Redirect bare domain / www to the canonical HTTPS origin.
-http://hms.example.org {
-    redir https://hms.example.org{uri} permanent
+http://{$HMS_DOMAIN} {
+    redir https://{$HMS_DOMAIN}{uri} permanent
 }
 
 # Main HTTPS service.
-hms.example.org {
+{$HMS_DOMAIN} {
 
     # Reverse proxy to the HMS API. Trust the proxy so req.ip reflects the
     # original client IP (the app sets `trust proxy` when TRUST_PROXY=true).

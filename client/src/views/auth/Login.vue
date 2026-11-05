@@ -14,83 +14,94 @@
             </svg>
           </div>
           <h1>MediCare</h1>
-          <p class="brand-tagline">Hospital Management System</p>
+          <p class="brand-tagline">{{ t('auth.tagline') }}</p>
         </div>
 
         <p class="hero-copy">
-          One secure platform connecting every department — from admissions to analytics.
+          {{ t('auth.hero') }}
         </p>
 
         <div class="login-features">
           <div class="feature">
             <span class="feature-dot"></span>
-            Digital Patient Records
+            {{ t('auth.feature.records') }}
           </div>
           <div class="feature">
             <span class="feature-dot"></span>
-            Smart Scheduling
+            {{ t('auth.feature.scheduling') }}
           </div>
           <div class="feature">
             <span class="feature-dot"></span>
-            Pharmacy Management
+            {{ t('auth.feature.pharmacy') }}
           </div>
           <div class="feature">
             <span class="feature-dot"></span>
-            AI-Powered Assistant
+            {{ t('auth.feature.ai') }}
           </div>
           <div class="feature">
             <span class="feature-dot"></span>
-            Real-time Analytics
+            {{ t('auth.feature.analytics') }}
           </div>
         </div>
 
         <div class="login-footer">
           <span class="status-pill">
             <i class="status-dot"></i>
-            System Online
+            {{ t('auth.systemOnline') }}
           </span>
           <span class="foot-note">&copy; 2026 MediCare</span>
         </div>
       </div>
 
       <div class="login-right">
+        <label class="lang-picker">
+          <span class="sr-only">{{ t('common.language') }}</span>
+          <select
+            class="lang-select"
+            :value="ui.locale"
+            :aria-label="t('common.language')"
+            @change="ui.setLocale($event.target.value)"
+          >
+            <option v-for="l in LOCALES" :key="l.code" :value="l.code">{{ l.label }}</option>
+          </select>
+        </label>
         <form @submit.prevent="handleLogin" class="login-form" novalidate>
           <div class="form-heading">
-            <h2>Sign in</h2>
-            <p class="subtitle">Use your hospital account to continue.</p>
+            <h2>{{ t('auth.signIn') }}</h2>
+            <p class="subtitle">{{ t('auth.signIn.subtitle') }}</p>
           </div>
 
           <div class="form-group" :class="{ 'has-error': emailTouched && !email.trim() }">
-            <label>Email address</label>
+            <label>{{ t('auth.email') }}</label>
             <input
-              type="email" v-model="email" placeholder="Enter your email"
+              type="email" v-model="email" :placeholder="t('auth.email.placeholder')"
               @blur="emailTouched = true"
             />
-            <span class="field-error" v-if="emailTouched && !email.trim()">Email is required</span>
+            <span class="field-error" v-if="emailTouched && !email.trim()">{{ t('auth.email.required') }}</span>
           </div>
 
           <div class="form-group" :class="{ 'has-error': passwordTouched && !password }">
-            <label>Password</label>
+            <label>{{ t('auth.password') }}</label>
             <div class="input-wrap">
               <input
                 :type="showPassword ? 'text' : 'password'"
-                v-model="password" placeholder="Enter your password"
+                v-model="password" :placeholder="t('auth.password.placeholder')"
                 @blur="passwordTouched = true"
               />
               <button
                 type="button" class="reveal"
                 @click="showPassword = !showPassword"
-                :aria-label="showPassword ? 'Hide password' : 'Show password'"
-                :title="showPassword ? 'Hide password' : 'Show password'"
+                :aria-label="showPassword ? t('auth.password.hide') : t('auth.password.show')"
+                :title="showPassword ? t('auth.password.hide') : t('auth.password.show')"
               >
                 <span v-html="showPassword ? eyeOffIcon : eyeIcon"></span>
               </button>
             </div>
-            <span class="field-error" v-if="passwordTouched && !password">Password is required</span>
+            <span class="field-error" v-if="passwordTouched && !password">{{ t('auth.password.required') }}</span>
           </div>
 
           <div class="form-group" v-if="mfaRequired">
-            <label>Authenticator code</label>
+            <label>{{ t('auth.mfa.code') }}</label>
             <input
               type="text"
               inputmode="numeric"
@@ -99,16 +110,16 @@
               maxlength="6"
               placeholder="123456"
             />
-            <span class="field-hint">Enter the 6-digit code from your authenticator app.</span>
+            <span class="field-hint">{{ t('auth.mfa.hint') }}</span>
           </div>
 
           <button type="submit" class="btn btn-primary btn-block" :disabled="loading">
             <span v-if="loading" class="btn-spinner"></span>
-            {{ loading ? (mfaRequired ? 'Verifying…' : 'Signing in…') : (mfaRequired ? 'Verify code' : 'Sign in') }}
+            {{ loading ? (mfaRequired ? t('auth.verifying') : t('auth.signingIn')) : (mfaRequired ? t('auth.verifyCode') : t('auth.signIn')) }}
           </button>
 
           <div class="form-links">
-            <router-link to="/forgot-password">Forgot password?</router-link>
+            <router-link to="/forgot-password">{{ t('auth.forgotLink') }}</router-link>
           </div>
 
           <div class="demo-accounts" v-if="showDemo">
@@ -134,6 +145,7 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../../store/auth'
 import { useToast } from '../../store/toast'
+import { useI18n, LOCALES } from '../../i18n'
 
 const svg = (body) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
@@ -149,6 +161,7 @@ export default {
     const route = useRoute()
     const authStore = useAuthStore()
     const toast = useToast()
+    const { t, ui } = useI18n()
     const email = ref('')
     const password = ref('')
     const mfaCode = ref('')
@@ -165,12 +178,12 @@ export default {
 
       if (mfaRequired.value) {
         if (!/^\d{6}$/.test(mfaCode.value.trim())) {
-          toast.warning('Enter the 6-digit authenticator code.')
+          toast.warning(t('auth.mfa.enterCode'))
           return
         }
       } else {
         if (!email.value.trim() || !password.value) {
-          toast.warning('Please fill in all fields.')
+          toast.warning(t('auth.fillAll'))
           return
         }
       }
@@ -183,23 +196,23 @@ export default {
             code: mfaCode.value.trim(),
             challenge: mfaChallenge.value,
           })
-          toast.success('Login successful!')
+          toast.success(t('auth.loginSuccess'))
         } else {
           const data = await authStore.login(email.value, password.value)
           if (data?.mfa_required) {
             mfaRequired.value = true
             mfaChallenge.value = data.challenge || ''
-            toast.info('Two-factor authentication required. Enter the code from your app.')
+            toast.info(t('auth.mfa.required'))
             return
           }
-          toast.success('Login successful!')
+          toast.success(t('auth.loginSuccess'))
         }
         const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
           ? route.query.redirect
           : '/dashboard'
         router.push(redirect)
       } catch (e) {
-        toast.error(e.response?.data?.message || 'Login failed. Please check your credentials.')
+        toast.error(e.response?.data?.message || t('auth.loginFailed'))
         if (mfaRequired.value && e.response?.status === 401) {
           mfaCode.value = ''
         }
@@ -221,7 +234,7 @@ export default {
     return {
       email, password, mfaCode, loading, emailTouched, passwordTouched, showPassword,
       mfaRequired, mfaChallenge,
-      handleLogin, fillDemo, showDemo, brandIcon, eyeIcon, eyeOffIcon
+      handleLogin, fillDemo, showDemo, brandIcon, eyeIcon, eyeOffIcon, t, ui, LOCALES
     }
   }
 }
@@ -617,6 +630,21 @@ export default {
     font-size: 13px;
   }
 }
+.lang-picker { display: flex; justify-content: flex-end; margin: -20px 0 12px; }
+.lang-select {
+  padding: 6px 10px;
+  border: 1px solid var(--border, #d5dde3);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
 .form-links { margin-top: 14px; text-align: center; font-size: 13px; }
 .form-links a { color: var(--brand-700); font-weight: 500; text-decoration: none; }
 .form-links a:hover { text-decoration: underline; }

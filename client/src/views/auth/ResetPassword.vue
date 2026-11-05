@@ -4,29 +4,29 @@
          fields; see the block of the same name in assets/styles.css. -->
     <div class="auth-card auth-surface">
       <div class="auth-head">
-        <h2>Choose a new password</h2>
-        <p class="subtitle" v-if="!expired">Pick something you have not used before. You will be signed out everywhere else.</p>
-        <p class="subtitle" v-else>Enter your new password to finish.</p>
+        <h2>{{ t('auth.reset.title') }}</h2>
+        <p class="subtitle" v-if="!expired">{{ t('auth.reset.subtitle') }}</p>
+        <p class="subtitle" v-else>{{ t('auth.reset.subtitleExpired') }}</p>
       </div>
 
       <!-- Shown when the link is spent or out of date, rather than letting the
            user type a new password only to be rejected on submit. -->
       <div v-if="tokenError" class="notice error" role="alert">
         <p>{{ tokenError }}</p>
-        <router-link to="/forgot-password">Request a new link</router-link>
+        <router-link to="/forgot-password">{{ t('auth.reset.requestNew') }}</router-link>
       </div>
 
       <form v-else @submit.prevent="submit" novalidate>
         <div class="form-group">
-          <label for="new-password">New Password</label>
+          <label for="new-password">{{ t('auth.reset.newPassword') }}</label>
           <div class="input-wrap">
             <input
               id="new-password" :type="show ? 'text' : 'password'"
-              v-model="password" :placeholder="`At least ${PASSWORD_MIN_LENGTH} characters`" @input="touched = true"
+              v-model="password" :placeholder="t('auth.reset.placeholder', { n: PASSWORD_MIN_LENGTH })" @input="touched = true"
               :minlength="PASSWORD_MIN_LENGTH" :maxlength="PASSWORD_MAX_LENGTH"
               autocomplete="new-password" aria-describedby="new-password-help"
             />
-            <button type="button" class="reveal" @click="show = !show" :aria-label="show ? 'Hide password' : 'Show password'">
+            <button type="button" class="reveal" @click="show = !show" :aria-label="show ? t('auth.password.hide') : t('auth.password.show')">
               <span v-html="show ? eyeOffIcon : eyeIcon"></span>
             </button>
           </div>
@@ -37,18 +37,18 @@
         </div>
 
         <div class="form-group">
-          <label for="confirm-password">Confirm New Password</label>
+          <label for="confirm-password">{{ t('auth.reset.confirm') }}</label>
           <div class="input-wrap">
             <input
               id="confirm-password" :type="show ? 'text' : 'password'"
-              v-model="confirm" placeholder="Type it again" @input="touched = true"
+              v-model="confirm" :placeholder="t('auth.reset.confirmPlaceholder')" @input="touched = true"
               autocomplete="new-password"
             />
-            <button type="button" class="reveal" @click="show = !show" :aria-label="show ? 'Hide password' : 'Show password'" :title="show ? 'Hide password' : 'Show password'">
+            <button type="button" class="reveal" @click="show = !show" :aria-label="show ? t('auth.password.hide') : t('auth.password.show')" :title="show ? t('auth.password.hide') : t('auth.password.show')">
               <span v-html="show ? eyeOffIcon : eyeIcon"></span>
             </button>
           </div>
-          <span class="field-error" v-if="touched && mismatch">Passwords do not match</span>
+          <span class="field-error" v-if="touched && mismatch">{{ t('auth.reset.mismatch') }}</span>
         </div>
 
         <!-- The same policy module the change-password and create-user forms use,
@@ -62,12 +62,12 @@
 
         <button type="submit" class="btn btn-primary btn-block" :disabled="loading || !canSubmit">
           <span v-if="loading" class="btn-spinner"></span>
-          {{ loading ? 'Saving...' : 'Set new password' }}
+          {{ loading ? t('auth.reset.saving') : t('auth.reset.save') }}
         </button>
       </form>
 
       <div class="auth-foot">
-        <router-link to="/login">Back to sign in</router-link>
+        <router-link to="/login">{{ t('auth.backToSignIn') }}</router-link>
       </div>
     </div>
   </div>
@@ -78,6 +78,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { useToast } from '../../store/toast'
+import { useI18n } from '../../i18n'
 import {
   validatePassword, passwordStrength, MIN_LENGTH as PASSWORD_MIN_LENGTH, MAX_LENGTH as PASSWORD_MAX_LENGTH
 } from '../../utils/passwordPolicy'
@@ -93,6 +94,7 @@ export default {
     const route = useRoute()
     const router = useRouter()
     const toast = useToast()
+    const { t } = useI18n()
     const password = ref('')
     const confirm = ref('')
     const show = ref(false)
@@ -122,13 +124,13 @@ export default {
     // possibly succeed.
     onMounted(async () => {
       if (!token.value) {
-        tokenError.value = 'This password reset link is missing its token. Please request a new one.'
+        tokenError.value = t('auth.reset.noToken')
         return
       }
       try {
         await axios.get(`/api/auth/reset-password/${encodeURIComponent(token.value)}`)
       } catch (e) {
-        tokenError.value = e.response?.data?.message || 'This password reset link is not valid.'
+        tokenError.value = e.response?.data?.message || t('auth.reset.invalid')
       }
     })
 
@@ -142,12 +144,12 @@ export default {
           token: token.value,
           newPassword: password.value
         })
-        toast.success(data.message || 'Password reset. Please sign in.')
+        toast.success(data.message || t('auth.reset.success'))
         router.push('/login')
       } catch (e) {
         // A spent link is the most likely failure here, and it needs a way out
         // rather than a retry that will keep failing.
-        const message = e.response?.data?.message || 'Could not reset your password.'
+        const message = e.response?.data?.message || t('auth.reset.failed')
         serverError.value = message
         if (e.response?.status === 400) tokenError.value = message
       } finally {
@@ -159,7 +161,7 @@ export default {
       password, confirm, show, loading, touched, tokenError, serverError,
       mismatch, passwordProblems, canSubmit, submit, eyeIcon, eyeOffIcon,
       strengthLabel, strengthClass, strengthPercent,
-      PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH,
+      PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, t,
     }
   }
 }

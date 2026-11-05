@@ -219,6 +219,11 @@ The client suite runs under Vitest in jsdom. It concentrates on the pure logic t
 | `client/tests/datetime.spec.js` | UTC instants rendered in the hospital timezone; calendar dates never shifted; daylight saving |
 | `client/tests/password-policy.spec.js` | Live password feedback, the strength meter, and the rules the form applies |
 | `client/tests/helpers.spec.js` | The shared formatting helpers, including the wall-clock formatting used for appointment slots |
+| `client/tests/phone.spec.js` | Digits-only phone rule mirrored from the server |
+| `client/tests/currency.spec.js` | Currency formatting, including RWF without decimals |
+| `client/tests/i18n.spec.js` | English, French and Kinyarwanda define identical keys and placeholders |
+| `client/tests/dashboard.spec.js` | Dashboard logic and rendering |
+| `client/tests/contrast.spec.js` | Colour-contrast checks for the theme palette |
 
 | Command | Description |
 | --- | --- |

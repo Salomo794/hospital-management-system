@@ -52,7 +52,7 @@ RUN npm ci --omit=dev && npm --prefix server ci --omit=dev
 
 # Copy the application source.
 COPY server/ ./server/
-COPY client/dist ./client/dist
+COPY --from=client-builder /app/client/dist ./client/dist
 
 # Create a non-root user for the runtime process.
 RUN addgroup -S hms && adduser -S hms -G hms
