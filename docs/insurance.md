@@ -70,6 +70,7 @@ approved amount not yet paid. Drafts are not sent, rejected claims are disputed,
 
 ## Things to know
 
-- If an insurer approves less than claimed, or rejects a claim, the shortfall stays open on the bill. It is not
-  written off or moved to the patient automatically; decide that case by case.
+- If an insurer approves less than claimed, or rejects a claim, the shortfall stays open on the bill. An admin
+  or receptionist can resolve it explicitly: write it off (with a reason) or move it to the patient, which raises the
+  patient's share on the bill. The bill is never changed once fully settled. Recorded in claim history and audit log.
 - Existing "unpaid bills" totals include the insurer's share that has not been paid yet.
