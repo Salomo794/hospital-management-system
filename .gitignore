@@ -24,3 +24,6 @@ npm-debug.log*
 # Docker Compose deployment secrets
 deploy/docker.env
 deploy/caddy.env
+
+# Local MySQL data directory
+.mysql-data/
