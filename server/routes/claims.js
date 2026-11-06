@@ -25,12 +25,14 @@ const { claimsBatchPdf } = require('../utils/pdf');
 const OWED_SQL = `CASE
   WHEN c.status = 'submitted' THEN c.amount_claimed
   WHEN c.status IN ('approved','partially_approved') THEN GREATEST(COALESCE(c.amount_approved, 0) - c.amount_paid, 0)
+  WHEN c.status = 'paid' THEN GREATEST(COALESCE(c.amount_approved, 0) - c.amount_paid, 0)
   ELSE 0 END`;
 
 const CLAIM_SELECT = `
   SELECT c.*, ${OWED_SQL} AS amount_owed,
          i.name AS insurer_name, i.code AS insurer_code,
-         b.bill_number, b.net_amount AS bill_net_amount, b.created_at AS bill_date,
+         b.bill_number, b.net_amount AS bill_net_amount, b.insurance_claim_amount,
+         b.patient_payable_amount, b.insurance_writeoff_amount, b.created_at AS bill_date,
          p.first_name AS patient_first_name, p.last_name AS patient_last_name, p.mrn,
          p.insurance_number AS member_number
   FROM claims c
@@ -57,6 +59,22 @@ function claimFilters(query) {
     params.push(term, term, term, term, term, term, term);
   }
   return { where, params };
+}
+
+async function insertInsurerPayment(connection, claim, amount, userId) {
+  const paymentNumber = generateRecordNumber('PAY-INS');
+  const [payment] = await connection.query(
+    `INSERT INTO payments
+     (uuid, payment_number, bill_id, patient_id, amount, payment_method, status,
+      transaction_reference, received_by, notes, completed_at)
+     VALUES (?,?,?,?,?,'insurance',?,?,?,?,?)`,
+    [
+      randomUUID(), paymentNumber, claim.bill_id, claim.patient_id, amount, COMPLETED_PAYMENT_STATUS,
+      `claim:${claim.claim_number}:${paymentNumber}`, userId, `Insurer payment for claim ${claim.claim_number}`, new Date(),
+    ]
+  );
+  await recalculateBillPayment(connection, claim.bill_id);
+  return payment.insertId;
 }
 
 router.get('/', authenticate, authorize(...CLAIM_ROLES), readPatientDataInBulk, asyncHandler(async (req, res) => {
@@ -94,7 +112,8 @@ router.get('/report', authenticate, authorize(...CLAIM_ROLES), asyncHandler(asyn
   const today = zonedDate();
   const [rows] = await pool.query(
     `SELECT i.id AS insurer_id, i.name AS insurer_name,
-            SUM(CASE WHEN c.status IN ('submitted','approved','partially_approved') THEN 1 ELSE 0 END) AS open_claims,
+            SUM(CASE WHEN c.status IN ('submitted','approved','partially_approved')
+                       OR (c.status = 'paid' AND ${OWED_SQL} > 0) THEN 1 ELSE 0 END) AS open_claims,
             COALESCE(SUM(${OWED_SQL}), 0) AS owed,
             COALESCE(SUM(CASE WHEN ${OWED_SQL} > 0 AND age_days <= 30 THEN ${OWED_SQL} ELSE 0 END), 0) AS bucket_0_30,
             COALESCE(SUM(CASE WHEN ${OWED_SQL} > 0 AND age_days BETWEEN 31 AND 60 THEN ${OWED_SQL} ELSE 0 END), 0) AS bucket_31_60,
@@ -104,7 +123,9 @@ router.get('/report', authenticate, authorize(...CLAIM_ROLES), asyncHandler(asyn
             COALESCE(SUM(CASE WHEN c.status = 'draft' THEN c.amount_claimed ELSE 0 END), 0) AS draft_amount,
             SUM(CASE WHEN c.status = 'rejected' THEN 1 ELSE 0 END) AS rejected_claims,
             COALESCE(SUM(CASE WHEN c.status = 'rejected' THEN c.amount_claimed ELSE 0 END), 0) AS rejected_amount,
-            COALESCE(SUM(CASE WHEN c.status = 'paid' THEN GREATEST(c.amount_claimed - c.amount_paid, 0) ELSE 0 END), 0) AS shortfall
+            COALESCE(SUM(CASE WHEN c.status = 'paid' AND c.amount_paid >= COALESCE(c.amount_approved, 0)
+                                AND c.shortfall_resolution IS NULL
+                              THEN GREATEST(c.amount_claimed - COALESCE(c.amount_approved, 0), 0) ELSE 0 END), 0) AS shortfall
      FROM (
        SELECT claims.*, GREATEST(DATEDIFF(?, DATE(COALESCE(submitted_at, created_at))), 0) AS age_days FROM claims
      ) c
@@ -240,6 +261,9 @@ router.post('/:id/transition', authenticate, authorize(...CLAIM_ROLES), writePat
     if (!canTransition(claim.status, target)) {
       throw new ApiError(409, `A ${claim.status.replace('_', ' ')} claim cannot be changed to ${target.replace('_', ' ')}`);
     }
+    if (target === 'submitted' && claim.shortfall_resolution) {
+      throw new ApiError(409, 'A claim with a resolved shortfall cannot be resubmitted');
+    }
     const [bills] = await connection.query('SELECT payment_status FROM bills WHERE id = ?', [claim.bill_id]);
     if (bills[0]?.payment_status === 'cancelled') throw new ApiError(409, 'The bill for this claim is cancelled');
 
@@ -276,29 +300,20 @@ router.post('/:id/transition', authenticate, authorize(...CLAIM_ROLES), writePat
       eventAmount = claimed;
     } else if (target === 'paid') {
       const approved = money(claim.amount_approved);
+      const remaining = money(approved - Number(claim.amount_paid));
       const paid = req.body?.amount_paid === undefined || req.body.amount_paid === null || req.body.amount_paid === ''
-        ? approved
+        ? remaining
         : money(parseFiniteNumber(req.body.amount_paid, 'amount_paid', { min: 0.01 }));
-      if (paid > approved) throw new ApiError(400, `amount_paid cannot exceed the approved amount (${approved})`);
-      changes.amount_paid = paid;
+      if (paid !== remaining) {
+        throw new ApiError(400, `Record the exact remaining approved amount (${remaining}) before marking this claim paid`);
+      }
+      changes.amount_paid = money(Number(claim.amount_paid) + paid);
       changes.paid_at = new Date();
       eventAmount = paid;
 
       // The insurer's money, recorded exactly like any other payment so the
       // bill's totals, receipts and reports include it.
-      const paymentNumber = generateRecordNumber('PAY-INS');
-      const [payment] = await connection.query(
-        `INSERT INTO payments
-         (uuid, payment_number, bill_id, patient_id, amount, payment_method, status,
-          transaction_reference, received_by, notes, completed_at)
-         VALUES (?,?,?,?,?,'insurance',?,?,?,?,?)`,
-        [
-          randomUUID(), paymentNumber, claim.bill_id, claim.patient_id, paid, COMPLETED_PAYMENT_STATUS,
-          `claim:${claim.claim_number}`, req.user.id, `Insurer payment for claim ${claim.claim_number}`, new Date(),
-        ]
-      );
-      paymentId = payment.insertId;
-      await recalculateBillPayment(connection, claim.bill_id);
+      paymentId = await insertInsurerPayment(connection, claim, paid, req.user.id);
     }
 
     const fields = Object.keys(changes);
@@ -319,6 +334,140 @@ router.post('/:id/transition', authenticate, authorize(...CLAIM_ROLES), writePat
       summary: `${claim.claim_number}: ${claim.status} to ${target}${eventAmount !== null ? ` (${eventAmount})` : ''}`,
       before: { status: claim.status, amount_approved: claim.amount_approved, amount_paid: claim.amount_paid },
       after: { status: target, amount: eventAmount, payment_id: paymentId },
+    });
+    const [updated] = await connection.query(`${CLAIM_SELECT} WHERE c.id = ?`, [id]);
+    return updated[0];
+  });
+  res.json(result);
+}));
+
+router.post('/:id/payments', authenticate, authorize(...CLAIM_ROLES), writePatientData, asyncHandler(async (req, res) => {
+  const id = parseInteger(req.params.id, 'id', { min: 1 });
+  const amount = money(parseFiniteNumber(req.body?.amount, 'amount', { min: 0.01 }));
+  const note = optionalText(req.body?.note, 'note', 400);
+
+  const result = await withTransaction(pool, async connection => {
+    const [claims] = await connection.query('SELECT * FROM claims WHERE id = ? FOR UPDATE', [id]);
+    if (claims.length === 0) throw new ApiError(404, 'Claim not found');
+    const claim = claims[0];
+    if (!['approved', 'partially_approved', 'paid'].includes(claim.status)) {
+      throw new ApiError(409, 'A payment can be recorded only for an approved claim');
+    }
+
+    const approved = money(claim.amount_approved);
+    const alreadyPaid = money(claim.amount_paid);
+    const remaining = money(approved - alreadyPaid);
+    if (remaining <= 0) throw new ApiError(409, 'The approved amount has already been paid');
+    if (amount > remaining) throw new ApiError(400, `amount cannot exceed the remaining approved amount (${remaining})`);
+
+    const [bills] = await connection.query('SELECT payment_status FROM bills WHERE id = ? FOR UPDATE', [claim.bill_id]);
+    if (!bills[0] || bills[0].payment_status === 'cancelled') {
+      throw new ApiError(409, 'The bill for this claim is cancelled');
+    }
+    if (bills[0].payment_status === 'paid') throw new ApiError(409, 'The bill for this claim is already settled');
+
+    const totalPaid = money(alreadyPaid + amount);
+    const fullyPaid = totalPaid === approved;
+    const status = fullyPaid ? 'paid' : claim.status;
+    const paymentId = await insertInsurerPayment(connection, claim, amount, req.user.id);
+    await connection.query(
+      'UPDATE claims SET amount_paid = ?, status = ?, paid_at = ? WHERE id = ?',
+      [totalPaid, status, fullyPaid ? new Date() : claim.paid_at, id]
+    );
+    await connection.query(
+      'INSERT INTO claim_events (claim_id, from_status, to_status, amount, note, user_id) VALUES (?,?,?,?,?,?)',
+      [id, claim.status, status, amount, note || 'Insurer payment recorded', req.user.id]
+    );
+    await recordAudit({
+      req,
+      connection,
+      action: 'claim.payment_recorded',
+      table: 'claims',
+      recordId: id,
+      summary: `${claim.claim_number}: insurer paid ${amount}; ${money(approved - totalPaid)} remains approved`,
+      before: { status: claim.status, amount_paid: claim.amount_paid },
+      after: { status, amount_paid: totalPaid, payment_id: paymentId },
+    });
+    const [updated] = await connection.query(`${CLAIM_SELECT} WHERE c.id = ?`, [id]);
+    return updated[0];
+  });
+  res.status(201).json(result);
+}));
+
+router.post('/:id/resolve-shortfall', authenticate, authorize(...CLAIM_ROLES), writePatientData, asyncHandler(async (req, res) => {
+  const id = parseInteger(req.params.id, 'id', { min: 1 });
+  const resolution = req.body?.resolution;
+  if (!['patient', 'write_off'].includes(resolution)) {
+    throw new ApiError(400, 'resolution must be patient or write_off');
+  }
+  const reason = optionalText(req.body?.reason, 'reason', 400);
+  if (!reason) throw new ApiError(400, 'reason is required');
+
+  const result = await withTransaction(pool, async connection => {
+    const [claims] = await connection.query('SELECT * FROM claims WHERE id = ? FOR UPDATE', [id]);
+    if (claims.length === 0) throw new ApiError(404, 'Claim not found');
+    const claim = claims[0];
+    if (!['rejected', 'paid'].includes(claim.status)) {
+      throw new ApiError(409, 'A shortfall can be resolved only after a claim is rejected or paid');
+    }
+    if (claim.shortfall_resolution) throw new ApiError(409, 'The claim shortfall has already been resolved');
+    if (claim.status === 'paid' && Number(claim.amount_paid) < Number(claim.amount_approved || 0)) {
+      throw new ApiError(409, 'The approved balance must be collected before resolving the claim shortfall');
+    }
+
+    const shortfall = money(Number(claim.amount_claimed) - Number(claim.amount_paid));
+    if (shortfall <= 0) throw new ApiError(409, 'This claim has no shortfall to resolve');
+
+    const [bills] = await connection.query('SELECT * FROM bills WHERE id = ? FOR UPDATE', [claim.bill_id]);
+    const bill = bills[0];
+    if (!bill || bill.payment_status === 'cancelled') throw new ApiError(409, 'The bill for this claim is cancelled');
+    if (bill.payment_status === 'paid') throw new ApiError(409, 'A settled bill cannot be changed');
+
+    if (resolution === 'patient') {
+      await connection.query(
+        'UPDATE bills SET patient_payable_amount = COALESCE(patient_payable_amount, net_amount) + ? WHERE id = ?',
+        [shortfall, bill.id]
+      );
+    } else {
+      await connection.query(
+        'UPDATE bills SET insurance_writeoff_amount = COALESCE(insurance_writeoff_amount, 0) + ? WHERE id = ?',
+        [shortfall, bill.id]
+      );
+    }
+    await connection.query(
+      `UPDATE claims
+       SET shortfall_resolution = ?, shortfall_resolved_at = ?, shortfall_resolved_by = ?, shortfall_resolution_note = ?
+       WHERE id = ?`,
+      [resolution, new Date(), req.user.id, reason, id]
+    );
+    await recalculateBillPayment(connection, bill.id);
+    await connection.query(
+      'INSERT INTO claim_events (claim_id, from_status, to_status, amount, note, user_id) VALUES (?,?,?,?,?,?)',
+      [id, claim.status, claim.status, shortfall, `${resolution === 'patient' ? 'Assigned to patient' : 'Written off'}: ${reason}`, req.user.id]
+    );
+    await recordAudit({
+      req,
+      connection,
+      action: `claim.shortfall.${resolution}`,
+      table: 'claims',
+      recordId: id,
+      summary: `${claim.claim_number}: ${resolution === 'patient' ? 'shortfall assigned to patient' : 'shortfall written off'} (${shortfall})`,
+      before: {
+        shortfall_resolution: claim.shortfall_resolution,
+        patient_payable_amount: bill.patient_payable_amount,
+        insurance_writeoff_amount: bill.insurance_writeoff_amount,
+      },
+      after: {
+        shortfall_resolution: resolution,
+        shortfall_amount: shortfall,
+        reason,
+        patient_payable_amount: resolution === 'patient'
+          ? money(Number(bill.patient_payable_amount ?? bill.net_amount) + shortfall)
+          : bill.patient_payable_amount,
+        insurance_writeoff_amount: resolution === 'write_off'
+          ? money(Number(bill.insurance_writeoff_amount || 0) + shortfall)
+          : bill.insurance_writeoff_amount,
+      },
     });
     const [updated] = await connection.query(`${CLAIM_SELECT} WHERE c.id = ?`, [id]);
     return updated[0];

@@ -408,6 +408,7 @@ test('a claim goes from draft to paid, records the insurer\'s money against the 
 
   // Cannot be paid more than approved.
   await transition(claim.id, { status: 'paid', amount_paid: 81 }).expect(400);
+  await transition(claim.id, { status: 'paid', amount_paid: 79 }).expect(400);
   const paid = await transition(claim.id, { status: 'paid' }).expect(200);
   assert.equal(paid.body.status, 'paid');
   assert.equal(Number(paid.body.amount_paid), 80);
@@ -420,7 +421,7 @@ test('a claim goes from draft to paid, records the insurer\'s money against the 
   const insurancePayment = billAfter.body.payments.find(payment => payment.payment_method === 'insurance');
   assert.ok(insurancePayment);
   assert.equal(Number(insurancePayment.amount), 80);
-  assert.equal(insurancePayment.transaction_reference, `claim:${claim.claim_number}`);
+  assert.ok(insurancePayment.transaction_reference.startsWith(`claim:${claim.claim_number}:`));
 
   // Paying twice is not possible, so the insurer's money cannot be recorded twice.
   await transition(claim.id, { status: 'paid' }).expect(409);
@@ -610,6 +611,112 @@ test('a batch of claims exports as CSV for one insurer, with formulas neutralise
   assert.equal(draftsAfter.text.replace(/^﻿/, '').trim().split('\r\n').length, 1, 'header only');
   const submitted = await request(app).get(`/api/claims/export?insurer_id=${insurer.id}&status=submitted`).set(headers).expect(200);
   assert.equal(submitted.text.replace(/^﻿/, '').trim().split('\r\n').length, 2);
+
+  const pdf = await request(app)
+    .get(`/api/claims/export?insurer_id=${insurer.id}&status=submitted&format=pdf`)
+    .set(headers)
+    .buffer(true)
+    .parse((response, callback) => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => callback(null, Buffer.concat(chunks)));
+    })
+    .expect(200);
+  assert.match(pdf.headers['content-type'], /application\/pdf/);
+  assert.ok(pdf.body.subarray(0, 4).equals(Buffer.from('%PDF')));
+});
+
+test('a rejected claim shortfall can be assigned to the patient once, with history and audit', async () => {
+  const { patient } = await insuredPatient({ coverage_percent: 80 });
+  const bill = await createBill(patient.id);
+  const claim = await claimFor(bill.id);
+  const headers = await admin();
+
+  await transition(claim.id, { status: 'submitted' }).expect(200);
+  await transition(claim.id, { status: 'rejected', rejection_reason: 'Not covered by plan' }).expect(200);
+  await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(await doctor())
+    .send({ resolution: 'patient', reason: 'Rejected' }).expect(403);
+  await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(headers)
+    .send({ resolution: 'other', reason: 'Rejected' }).expect(400);
+  await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(headers)
+    .send({ resolution: 'patient', reason: ' ' }).expect(400);
+
+  const resolved = await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(headers)
+    .send({ resolution: 'patient', reason: 'Final rejection; patient responsible' }).expect(200);
+  assert.equal(resolved.body.shortfall_resolution, 'patient');
+  assert.equal(resolved.body.shortfall_resolution_note, 'Final rejection; patient responsible');
+  assert.equal(Number(resolved.body.patient_payable_amount), 100);
+  await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(headers)
+    .send({ resolution: 'write_off', reason: 'Already resolved' }).expect(409);
+  await transition(claim.id, { status: 'submitted' }).expect(409);
+
+  const payment = await request(app).post(`/api/billing/${bill.id}/payments`).set(headers)
+    .send({ amount: 100, payment_method: 'cash' }).expect(201);
+  assert.equal(payment.body.bill.payment_status, 'paid');
+  const detail = await request(app).get(`/api/claims/${claim.id}`).set(headers).expect(200);
+  assert.ok(detail.body.events.some(event => /Assigned to patient/.test(event.note)));
+  const [audit] = await pool.query(
+    "SELECT action FROM audit_log WHERE table_name = 'claims' AND record_id = ? ORDER BY id",
+    [claim.id]
+  );
+  assert.ok(audit.some(row => row.action === 'claim.shortfall.patient'));
+});
+
+test('approved claim installments remain owed until fully received', async () => {
+  const { patient } = await insuredPatient({ coverage_percent: 80 });
+  const bill = await createBill(patient.id);
+  const claim = await claimFor(bill.id);
+  const headers = await admin();
+
+  await transition(claim.id, { status: 'submitted' }).expect(200);
+  await transition(claim.id, { status: 'approved' }).expect(200);
+  await request(app).post(`/api/claims/${claim.id}/payments`).set(await doctor())
+    .send({ amount: 30 }).expect(403);
+  await request(app).post(`/api/claims/${claim.id}/payments`).set(headers)
+    .send({ amount: 0 }).expect(400);
+  await request(app).post(`/api/claims/${claim.id}/payments`).set(headers)
+    .send({ amount: 81 }).expect(400);
+
+  const first = await request(app).post(`/api/claims/${claim.id}/payments`).set(headers)
+    .send({ amount: 30, note: 'First transfer' }).expect(201);
+  assert.equal(first.body.status, 'approved');
+  assert.equal(Number(first.body.amount_paid), 30);
+  assert.equal(Number(first.body.amount_owed), 50);
+  const second = await request(app).post(`/api/claims/${claim.id}/payments`).set(headers)
+    .send({ amount: 50 }).expect(201);
+  assert.equal(second.body.status, 'paid');
+  assert.equal(Number(second.body.amount_paid), 80);
+  assert.equal(Number(second.body.amount_owed), 0);
+  await request(app).post(`/api/claims/${claim.id}/payments`).set(headers)
+    .send({ amount: 1 }).expect(409);
+
+  const [payments] = await pool.query(
+    "SELECT amount, transaction_reference FROM payments WHERE bill_id = ? AND payment_method = 'insurance' ORDER BY id",
+    [bill.id]
+  );
+  assert.deepEqual(payments.map(payment => Number(payment.amount)), [30, 50]);
+  assert.notEqual(payments[0].transaction_reference, payments[1].transaction_reference);
+});
+
+test('a paid part-approved claim shortfall can be written off and then closes the bill balance', async () => {
+  const { patient } = await insuredPatient({ coverage_percent: 80 });
+  const bill = await createBill(patient.id);
+  const claim = await claimFor(bill.id);
+  const headers = await admin();
+
+  await request(app).post(`/api/billing/${bill.id}/payments`).set(headers)
+    .send({ amount: 20, payment_method: 'cash' }).expect(201);
+  await transition(claim.id, { status: 'submitted' }).expect(200);
+  await transition(claim.id, { status: 'partially_approved', amount_approved: 70 }).expect(200);
+  await transition(claim.id, { status: 'paid' }).expect(200);
+
+  const resolved = await request(app).post(`/api/claims/${claim.id}/resolve-shortfall`).set(headers)
+    .send({ resolution: 'write_off', reason: 'Contract adjustment approved' }).expect(200);
+  assert.equal(resolved.body.shortfall_resolution, 'write_off');
+  assert.equal(Number(resolved.body.insurance_writeoff_amount), 10);
+  const billAfter = await request(app).get(`/api/billing/${bill.id}`).set(headers).expect(200);
+  assert.equal(billAfter.body.payment_status, 'paid');
+  assert.equal(Number(billAfter.body.paid_amount), 90);
 });
 
 test('the portal shows an insured patient their own balance and never asks them for the insurer\'s share', async () => {

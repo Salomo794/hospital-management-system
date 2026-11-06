@@ -39,16 +39,16 @@
             <div class="info-row"><label>Tax:</label><span>{{ formatCurrency(bill.tax) }}</span></div>
             <div class="info-row total"><label>Net Amount:</label><span>{{ formatCurrency(bill.net_amount) }}</span></div>
             <template v-if="isInsured">
-              <div class="info-row" data-test="insurer-share"><label>Insurer ({{ bill.insurer_name || 'insurer' }}) pays:</label><span>{{ formatCurrency(bill.insurance_claim_amount) }}</span></div>
-              <div class="info-row" data-test="patient-share"><label>Patient pays:</label><span>{{ formatCurrency(bill.patient_payable_amount) }}</span></div>
+              <div class="info-row" data-test="insurer-share"><label>{{ t('insurance.insurerLabel', { name: bill.insurer_name || t('insurance.insurer') }) }}</label><span>{{ formatCurrency(bill.insurance_claim_amount) }}</span></div>
+              <div class="info-row" data-test="patient-share"><label>{{ t('insurance.patientPays') }}</label><span>{{ formatCurrency(bill.patient_payable_amount) }}</span></div>
               <div class="info-row" v-if="bill.claim">
-                <label>Claim:</label>
+                <label>{{ t('insurance.claim') }}</label>
                 <span><router-link :to="{ path: '/claims', query: { claim: bill.claim.id } }">{{ bill.claim.claim_number }}</router-link>
                   <span class="badge" :class="claimBadge(bill.claim.status)" style="margin-left:6px">{{ claimLabel(bill.claim.status) }}</span></span>
               </div>
             </template>
             <div class="info-row"><label>Paid:</label><span class="text-success">{{ formatCurrency(bill.paid_amount) }}</span></div>
-            <div class="info-row"><label>{{ isInsured ? 'Patient balance:' : 'Balance:' }}</label><span class="text-danger">{{ formatCurrency(outstandingBalance) }}</span></div>
+            <div class="info-row"><label>{{ isInsured ? t('insurance.patientBalance') : t('insurance.balance') }}</label><span class="text-danger">{{ formatCurrency(outstandingBalance) }}</span></div>
           </div>
         </div>
       </div>
@@ -56,7 +56,7 @@
       <div class="card" style="margin-top:16px">
         <div class="card-header"><h3>Bill Items</h3></div>
         <table class="data-table">
-          <thead><tr><th>Description</th><th>Category</th><th>Qty</th><th>Unit Price</th><th>Total</th><th v-if="isInsured">Insurer</th></tr></thead>
+          <thead><tr><th>Description</th><th>Category</th><th>Qty</th><th>Unit Price</th><th>Total</th><th v-if="isInsured">{{ t('insurance.insurer') }}</th></tr></thead>
           <tbody>
             <tr v-for="item in bill.items" :key="item.id">
               <td>{{ item.description }}</td>
@@ -64,7 +64,7 @@
               <td>{{ item.quantity }}</td>
               <td>{{ formatCurrency(item.unit_price) }}</td>
               <td>{{ formatCurrency(item.total) }}</td>
-              <td v-if="isInsured">{{ Number(item.insurance_covered) ? 'Covered' : 'Not covered' }}</td>
+              <td v-if="isInsured">{{ Number(item.insurance_covered) ? t('insurance.covered') : t('insurance.notCovered') }}</td>
             </tr>
           </tbody>
         </table>
@@ -312,7 +312,8 @@ import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { useToast } from '../../store/toast'
 import { formatDate, formatDateTime, formatCurrency, getStatusColor } from '../../utils/helpers'
-import { CLAIM_STATUS_LABELS, CLAIM_STATUS_BADGES } from '../../utils/insurance'
+import { CLAIM_STATUS_BADGES } from '../../utils/insurance'
+import { useI18n } from '../../i18n'
 import { fetchPaymentMethods, fetchMobileMoneyConfig, paymentMethodLabel, MOBILE_MONEY_METHOD, disabledMobileMoney } from '../../utils/paymentMethods'
 
 export default {
@@ -321,6 +322,7 @@ export default {
   setup() {
     const route = useRoute()
     const toast = useToast()
+    const { t } = useI18n()
     const bill = ref(null)
     const loading = ref(true)
     const error = ref('')
@@ -346,7 +348,7 @@ export default {
       }
       return Math.max(Number(bill.value?.net_amount || 0) - Number(bill.value?.paid_amount || 0), 0)
     })
-    const claimLabel = status => CLAIM_STATUS_LABELS[status] || status
+    const claimLabel = status => t(`insurance.status.${status}`)
     const claimBadge = status => CLAIM_STATUS_BADGES[status] || 'badge-secondary'
 
     // The button has to say what pressing it actually does. "Send Request"
@@ -569,7 +571,7 @@ export default {
     return {
       bill, loading, error, showPaymentModal, recordingPayment, paymentForm, paymentMethods,
       staffPaymentMethods, mobileMoneyConfig, mobileMoneyForm, mobileMoneyMode, pendingCharge, checkingPending,
-      isInsured, claimLabel, claimBadge, outstandingBalance, submitLabel, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel,
+      isInsured, claimLabel, claimBadge, outstandingBalance, submitLabel, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel, t,
       checkPendingCharge, dismissPending, MOBILE_MONEY_METHOD,
       showRefundModal, processingRefund, refundTarget, refundForm,
       refundableFor, openRefundModal, closeRefundModal, submitRefund,

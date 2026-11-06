@@ -237,7 +237,7 @@ All endpoints are under `/api`:
 - `/emr`, `/prescriptions`
 - `/pharmacy`, `/procurement`, `/laboratory`
 - `/billing` (including `GET /billing/export.csv`, which accepts the same `status`, `patient_id`, `from_date` and `to_date` filters as the list, is capped at 10,000 rows, and is audited), `/reports`, `/audit`
-- `/insurers` (admin-managed list, readable by clinical staff), `/claims` (admin and receptionist: list, summary, ageing report, CSV export, status changes); `/billing/coverage/:patientId` and `/billing/preview` support the bill form
+- `/insurers` (admin-managed list, readable by clinical staff), `/claims` (admin and receptionist: list, summary, ageing report, CSV/PDF export, insurer payment installments, shortfall resolution); `/billing/coverage/:patientId` and `/billing/preview` support the bill form
 - `/notifications`, `/admissions`
 - `/audit` for the admin-only activity trail
 - `/ai`, `/smart`

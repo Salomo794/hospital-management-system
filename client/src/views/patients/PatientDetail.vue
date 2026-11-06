@@ -42,7 +42,7 @@
               <div class="info-item"><label>Phone</label><span>{{ patient.phone || '-' }}</span></div>
               <div class="info-item"><label>Email</label><span>{{ patient.email || '-' }}</span></div>
               <div class="info-item full-width"><label>Address</label><span>{{ patient.address || '-' }}</span></div>
-              <div class="info-item"><label>Insurance</label><span>{{ patient.insurance_provider || 'None' }} {{ patient.insurance_number || '' }}<template v-if="patient.insurance_expiry_date"> (until {{ formatDate(patient.insurance_expiry_date) }})</template></span></div>
+              <div class="info-item"><label>{{ t('insurance.insuranceInfo') }}</label><span>{{ patient.insurance_provider || t('insurance.none') }} {{ patient.insurance_number || '' }}<template v-if="patient.insurance_expiry_date"> ({{ t('insurance.until', { date: formatDate(patient.insurance_expiry_date) }) }})</template></span></div>
             </div>
           </div>
         </div>
@@ -193,6 +193,7 @@ import { formatDate, formatTime, formatCurrency, getStatusColor } from '../../ut
 import { PHONE_MAX_DIGITS } from '../../utils/phone'
 import InsuranceFields from '../../components/InsuranceFields.vue'
 import { withInsurancePayload } from '../../utils/insurance'
+import { useI18n } from '../../i18n'
 
 const emptyEditForm = () => ({
   first_name: '', last_name: '', date_of_birth: '', gender: 'other', blood_type: '',
@@ -206,6 +207,7 @@ export default {
   setup() {
     const route = useRoute()
     const toast = useToast()
+    const { t } = useI18n()
     const auth = useAuthStore()
     const patient = ref(null)
     const history = ref({ appointments: [], medical_records: [], prescriptions: [], bills: [] })
@@ -385,7 +387,7 @@ export default {
     return {
       patient, history, tab, showEditModal, loading, saving, error, editForm,
       resettingPortalPin, newPortalPin, canResetPortalPin,
-      today, bloodTypes, formatDate, formatTime, formatCurrency, getStatusColor,
+      today, bloodTypes, formatDate, formatTime, formatCurrency, getStatusColor, t,
       loadPatient, openEditModal, closeEditModal, savePatient, resetPortalPin,
       PHONE_MAX_DIGITS
     }

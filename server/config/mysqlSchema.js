@@ -32,3 +32,22 @@ module.exports = [
   "CREATE TABLE IF NOT EXISTS claims (\n      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n      uuid VARCHAR(255) UNIQUE NOT NULL,\n      claim_number VARCHAR(255) UNIQUE NOT NULL,\n      bill_id INT NOT NULL UNIQUE,\n      insurer_id INT NOT NULL,\n      patient_id INT NOT NULL,\n      status VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved','partially_approved','rejected','paid')),\n      amount_claimed DECIMAL(18,4) NOT NULL CHECK(amount_claimed >= 0),\n      amount_approved DECIMAL(18,4) CHECK(amount_approved IS NULL OR amount_approved >= 0),\n      amount_paid DECIMAL(18,4) NOT NULL DEFAULT 0 CHECK(amount_paid >= 0),\n      external_reference VARCHAR(255),\n      rejection_reason VARCHAR(500),\n      notes LONGTEXT,\n      submitted_at DATETIME,\n      decided_at DATETIME,\n      paid_at DATETIME,\n      created_by INT,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n      FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE CASCADE,\n      FOREIGN KEY (insurer_id) REFERENCES insurers(id) ON DELETE RESTRICT,\n      FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE,\n      FOREIGN KEY (created_by) REFERENCES users(id)\n    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
   "CREATE TABLE IF NOT EXISTS claim_events (\n      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n      claim_id INT NOT NULL,\n      from_status VARCHAR(255),\n      to_status VARCHAR(255) NOT NULL,\n      amount DECIMAL(18,4),\n      note VARCHAR(500),\n      user_id INT,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      FOREIGN KEY (claim_id) REFERENCES claims(id) ON DELETE CASCADE,\n      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL\n    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 ];
+
+function addDefinition(table, anchor, definition) {
+  const index = module.exports.findIndex(statement => statement.startsWith(`CREATE TABLE IF NOT EXISTS ${table} (`));
+  const match = `      ${anchor}`;
+  if (index < 0 || !module.exports[index].includes(match)) {
+    throw new Error(`Could not add ${definition} to the ${table} schema`);
+  }
+  const continued = match.endsWith(',') ? match : `${match},`;
+  module.exports[index] = module.exports[index].replace(match, `${continued}\n      ${definition}`);
+}
+
+addDefinition('bills', 'insurance_claim_amount DECIMAL(18,4) DEFAULT 0,', 'insurance_writeoff_amount DECIMAL(18,4) NOT NULL DEFAULT 0,');
+addDefinition('claims', 'amount_paid DECIMAL(18,4) NOT NULL DEFAULT 0 CHECK(amount_paid >= 0),', [
+  'shortfall_resolution VARCHAR(20),',
+  'shortfall_resolved_at DATETIME,',
+  'shortfall_resolved_by INT,',
+  'shortfall_resolution_note VARCHAR(400),',
+].join('\n      '));
+addDefinition('claims', 'FOREIGN KEY (created_by) REFERENCES users(id)', 'FOREIGN KEY (shortfall_resolved_by) REFERENCES users(id) ON DELETE SET NULL');

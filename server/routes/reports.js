@@ -119,7 +119,7 @@ router.get('/dashboard', authenticate, async (req, res) => {
                     WHERE refund_date >= ? AND refund_date < ?), 0) AS total`,
           [monthRange.start, todayRange.end, monthRange.start, todayRange.end]
         ),
-        pool.query("SELECT COUNT(*) as count, COALESCE(SUM(net_amount - paid_amount), 0) as amount FROM bills WHERE payment_status IN ('pending','partial')"),
+        pool.query("SELECT COUNT(*) as count, COALESCE(SUM(GREATEST(net_amount - COALESCE(insurance_writeoff_amount, 0) - paid_amount, 0)), 0) as amount FROM bills WHERE payment_status IN ('pending','partial')"),
       ]);
       todayRevenue = todayRows;
       monthlyRevenue = monthRows;
@@ -308,7 +308,7 @@ router.get('/insights', authenticate, authorize('admin', 'receptionist', 'doctor
     // Billing
     if (canViewBilling) {
       const [pendingBills] = await pool.query(
-        "SELECT COUNT(*) as count, COALESCE(SUM(net_amount - paid_amount), 0) as amount FROM bills WHERE payment_status IN ('pending','partial')"
+        "SELECT COUNT(*) as count, COALESCE(SUM(GREATEST(net_amount - COALESCE(insurance_writeoff_amount, 0) - paid_amount, 0)), 0) as amount FROM bills WHERE payment_status IN ('pending','partial')"
       );
       if (pendingBills[0].count > 0) {
         insights.push({

@@ -155,7 +155,7 @@ router.get('/', authenticate, authorize(...BILLING_ROLES), readPatientDataInBulk
 router.get('/summary', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
   const [pending] = await pool.query(
     `SELECT COUNT(*) AS unpaid_count,
-            COALESCE(SUM(CASE WHEN net_amount > paid_amount THEN net_amount - paid_amount ELSE 0 END), 0) AS pending_amount
+            COALESCE(SUM(GREATEST(net_amount - COALESCE(insurance_writeoff_amount, 0) - paid_amount, 0)), 0) AS pending_amount
      FROM bills WHERE payment_status IN ('pending','partial')`
   );
   // Net of refunds, so the cash figure matches what is actually banked, and
@@ -201,6 +201,7 @@ router.get('/coverage/:patientId', authenticate, authorize(...BILLING_ROLES), re
   res.json({
     ...coverage,
     insurer,
+    insurance_provider: patient.insurance_provider || null,
     member_number: patient.insurance_number || null,
     policy_holder: patient.insurance_policy_holder || null,
     expiry_date: patient.insurance_expiry_date ? String(patient.insurance_expiry_date).slice(0, 10) : null,
@@ -433,7 +434,7 @@ router.get('/export.csv', authenticate, authorize(...BILLING_ROLES), readPatient
   const [rows] = await pool.query(
     `SELECT b.bill_number, b.created_at, p.mrn, p.first_name, p.last_name,
             b.total_amount, b.discount, b.tax, b.net_amount, b.paid_amount,
-            b.payment_status, b.payment_method, b.insurance_claim_amount, b.due_date
+            b.payment_status, b.payment_method, b.insurance_claim_amount, b.insurance_writeoff_amount, b.due_date
      FROM bills b JOIN patients p ON b.patient_id = p.id ${where}
      ORDER BY b.created_at DESC LIMIT ?`,
     [...params, EXPORT_ROW_LIMIT + 1]
@@ -456,6 +457,7 @@ router.get('/export.csv', authenticate, authorize(...BILLING_ROLES), readPatient
     { key: 'payment_status', label: 'Status' },
     { key: 'payment_method', label: 'Method' },
     { key: 'insurance_claim_amount', label: 'Insurance claim' },
+    { key: 'insurance_writeoff_amount', label: 'Insurance write-off' },
     { key: 'due_date', label: 'Due date' },
   ];
 

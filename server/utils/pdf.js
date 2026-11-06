@@ -1,43 +1,82 @@
+'use strict';
+
 const PDFDocument = require('pdfkit');
 
-// Render a claims batch as a PDF. Returns a Buffer.
 function claimsBatchPdf({ insurerName, status, date, rows }) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
     const chunks = [];
-    doc.on('data', c => chunks.push(c));
+    doc.on('data', chunk => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    doc.fontSize(16).text(`Claims batch — ${insurerName}`, { align: 'left' });
-    doc.fontSize(10).text(`Status: ${status}    Date: ${date}`);
-    doc.moveDown(0.5);
-
-    const cols = [
-      { label: 'Claim #', w: 70 },
-      { label: 'Bill #', w: 60 },
-      { label: 'Date', w: 60 },
-      { label: 'Patient', w: 90 },
-      { label: 'Member #', w: 70 },
-      { label: 'Claimed', w: 60, align: 'right' },
+    const columns = [
+      { label: 'Claim #', width: 70 },
+      { label: 'Bill #', width: 60 },
+      { label: 'Date', width: 60 },
+      { label: 'Patient', width: 90 },
+      { label: 'Member #', width: 70 },
+      { label: 'Claimed', width: 60, align: 'right' },
     ];
-    let x = 40;
-    const headerY = doc.y;
-    cols.forEach(c => { doc.text(c.label, x, headerY, { width: c.w, align: c.align || 'left' }); x += c.w; });
-    doc.moveTo(40, doc.y + 2).lineTo(555, doc.y + 2).stroke();
-    doc.moveDown(0.3);
+    const left = 40;
+    const tableWidth = columns.reduce((total, column) => total + column.width, 0);
 
-    let total = 0;
-    for (const r of rows) {
-      x = 40;
+    const drawHeader = () => {
+      if (doc.y === doc.page.margins.top) {
+        doc.fontSize(16).text(`Claims batch - ${insurerName}`);
+        doc.fontSize(10).text(`Status: ${status}    Date: ${date}`);
+        doc.moveDown(0.5);
+      }
       const y = doc.y;
-      const vals = [r.claim_number, r.bill_number, r.bill_date, r.patient_name, r.member_number || '', Number(r.amount_claimed).toFixed(2)];
-      cols.forEach((c, i) => { doc.text(String(vals[i] ?? ''), x, y, { width: c.w, align: c.align || 'left' }); x += c.w; });
-      total += Number(r.amount_claimed);
-      doc.moveDown(0.2);
+      let x = left;
+      columns.forEach(column => {
+        doc.fontSize(9).text(column.label, x, y, { width: column.width, align: column.align || 'left' });
+        x += column.width;
+      });
+      doc.moveTo(left, y + 13).lineTo(left + tableWidth, y + 13).stroke();
+      doc.y = y + 17;
+    };
+
+    drawHeader();
+    let total = 0;
+    for (const row of rows) {
+      const values = [
+        row.claim_number,
+        row.bill_number,
+        row.bill_date,
+        row.patient_name,
+        row.member_number || '',
+        Number(row.amount_claimed).toFixed(2),
+      ].map(value => String(value ?? ''));
+      const heights = values.map((value, index) => doc.heightOfString(value, {
+        width: columns[index].width,
+        align: columns[index].align || 'left',
+        fontSize: 9,
+      }));
+      const rowHeight = Math.max(...heights, 11) + 4;
+      if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
+        doc.addPage();
+        drawHeader();
+      }
+
+      const y = doc.y;
+      let x = left;
+      values.forEach((value, index) => {
+        const column = columns[index];
+        doc.fontSize(9).text(value, x, y, {
+          width: column.width,
+          height: rowHeight - 4,
+          align: column.align || 'left',
+        });
+        x += column.width;
+      });
+      doc.y = y + rowHeight;
+      total += Number(row.amount_claimed);
     }
+
+    if (doc.y + 35 > doc.page.height - doc.page.margins.bottom) doc.addPage();
     doc.moveDown(0.3);
-    doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke();
+    doc.moveTo(left, doc.y).lineTo(left + tableWidth, doc.y).stroke();
     doc.moveDown(0.3);
     doc.fontSize(11).text(`Total: ${total.toFixed(2)}`, { align: 'right' });
     doc.end();

@@ -1,35 +1,37 @@
 <template>
   <div class="claims-page">
     <div class="tabs" role="tablist">
-      <button role="tab" :aria-selected="tab === 'claims'" :class="{ active: tab === 'claims' }" @click="tab = 'claims'" data-test="tab-claims">Claims</button>
-      <button role="tab" :aria-selected="tab === 'owed'" :class="{ active: tab === 'owed' }" @click="openOwed" data-test="tab-owed">Insurers owe us</button>
+      <button role="tab" :aria-selected="tab === 'claims'" :class="{ active: tab === 'claims' }" @click="tab = 'claims'" data-test="tab-claims">{{ t('insurance.tabClaims') }}</button>
+      <button role="tab" :aria-selected="tab === 'owed'" :class="{ active: tab === 'owed' }" @click="openOwed" data-test="tab-owed">{{ t('insurance.tabOwed') }}</button>
     </div>
 
     <template v-if="tab === 'claims'">
       <div class="status-chips">
-        <button class="chip" :class="{ active: filters.status === '' }" @click="setStatus('')">All</button>
+        <button class="chip" :class="{ active: filters.status === '' }" @click="setStatus('')">{{ t('insurance.all') }}</button>
         <button v-for="status in statuses" :key="status" class="chip" :class="{ active: filters.status === status }" @click="setStatus(status)" :data-test="`chip-${status}`">
           {{ label(status) }} <span class="count">{{ summary[status]?.count ?? 0 }}</span>
         </button>
       </div>
       <div class="toolbar">
         <select v-model="filters.insurer_id" @change="reload" aria-label="Insurer">
-          <option value="">All insurers</option>
+          <option value="">{{ t('insurance.allInsurers') }}</option>
           <option v-for="insurer in insurers" :key="insurer.id" :value="insurer.id">{{ insurer.name }}</option>
         </select>
-        <input v-model.trim="filters.search" @input="debouncedReload" placeholder="Search claim, bill, patient, member no." aria-label="Search claims" />
-        <button class="btn btn-outline" :disabled="!filters.insurer_id || exporting" @click="exportDrafts" data-test="export-csv"
-          title="Pick one insurer to download its draft claims as a CSV batch">
-          {{ exporting ? 'Preparing...' : 'Export drafts (CSV)' }}
+        <input v-model.trim="filters.search" @input="debouncedReload" :placeholder="t('insurance.search')" :aria-label="t('insurance.search')" />
+        <button class="btn btn-outline" :disabled="!filters.insurer_id || exporting" @click="exportDrafts('csv')" data-test="export-csv">
+          {{ exporting ? t('insurance.preparing') : t('insurance.exportCsv') }}
+        </button>
+        <button class="btn btn-outline" :disabled="!filters.insurer_id || exporting" @click="exportDrafts('pdf')" data-test="export-pdf">
+          {{ exporting ? t('insurance.preparing') : t('insurance.exportPdf') }}
         </button>
       </div>
 
-      <div v-if="loading" class="loading-state"><div class="spinner"></div><p>Loading claims...</p></div>
+      <div v-if="loading" class="loading-state"><div class="spinner"></div><p>{{ t('insurance.loadingClaims') }}</p></div>
       <div v-else-if="error" class="empty-state"><p>{{ error }}</p></div>
-      <div v-else-if="claims.length === 0" class="empty-state"><p>No claims found.</p></div>
+      <div v-else-if="claims.length === 0" class="empty-state"><p>{{ t('insurance.noClaims') }}</p></div>
       <div v-else class="card">
         <table class="data-table">
-          <thead><tr><th>Claim</th><th>Patient</th><th>Insurer</th><th>Bill</th><th>Claimed</th><th>Still owed</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>{{ t('insurance.claim') }}</th><th>{{ t('insurance.patient') }}</th><th>{{ t('insurance.insurer') }}</th><th>{{ t('insurance.bill') }}</th><th>{{ t('insurance.claimed') }}</th><th>{{ t('insurance.stillOwed') }}</th><th>{{ t('insurance.status') }}</th><th></th></tr></thead>
           <tbody>
             <tr v-for="claim in claims" :key="claim.id">
               <td>{{ claim.claim_number }}</td>
@@ -39,25 +41,25 @@
               <td>{{ formatCurrency(claim.amount_claimed) }}</td>
               <td>{{ formatCurrency(claim.amount_owed) }}</td>
               <td><span class="badge" :class="badge(claim.status)">{{ label(claim.status) }}</span></td>
-              <td><button class="btn btn-sm btn-outline" @click="openClaim(claim.id)">Open</button></td>
+              <td><button class="btn btn-sm btn-outline" @click="openClaim(claim.id)">{{ t('insurance.open') }}</button></td>
             </tr>
           </tbody>
         </table>
         <div class="pagination" v-if="pagination.pages > 1">
-          <button class="btn btn-sm" :disabled="page <= 1" @click="page--; load()">Previous</button>
-          <span>Page {{ page }} of {{ pagination.pages }}</span>
-          <button class="btn btn-sm" :disabled="page >= pagination.pages" @click="page++; load()">Next</button>
+          <button class="btn btn-sm" :disabled="page <= 1" @click="page--; load()">{{ t('insurance.previous') }}</button>
+          <span>{{ t('insurance.pageOf', { page, pages: pagination.pages }) }}</span>
+          <button class="btn btn-sm" :disabled="page >= pagination.pages" @click="page++; load()">{{ t('insurance.next') }}</button>
         </div>
       </div>
     </template>
 
     <template v-else>
-      <div v-if="reportLoading" class="loading-state"><div class="spinner"></div><p>Loading report...</p></div>
+      <div v-if="reportLoading" class="loading-state"><div class="spinner"></div><p>{{ t('insurance.loadingReport') }}</p></div>
       <div v-else-if="reportError" class="empty-state"><p>{{ reportError }}</p></div>
       <div v-else-if="report" class="card" data-test="owed-report">
         <table class="data-table">
           <thead>
-            <tr><th>Insurer</th><th>Open claims</th><th>0-30 days</th><th>31-60</th><th>61-90</th><th>90+</th><th>Total owed</th><th>Rejected</th></tr>
+            <tr><th>{{ t('insurance.insurer') }}</th><th>{{ t('insurance.openClaims') }}</th><th>{{ t('insurance.age0') }}</th><th>{{ t('insurance.age31') }}</th><th>{{ t('insurance.age61') }}</th><th>{{ t('insurance.age90') }}</th><th>{{ t('insurance.totalOwed') }}</th><th>{{ t('insurance.rejected') }}</th></tr>
           </thead>
           <tbody>
             <tr v-for="row in report.insurers" :key="row.insurer_id">
@@ -70,7 +72,7 @@
               <td><strong>{{ formatCurrency(row.owed) }}</strong></td>
               <td>{{ row.rejected_claims }} ({{ formatCurrency(row.rejected_amount) }})</td>
             </tr>
-            <tr v-if="report.insurers.length === 0"><td colspan="8" class="text-muted">No insurer owes the hospital anything right now.</td></tr>
+            <tr v-if="report.insurers.length === 0"><td colspan="8" class="text-muted">{{ t('insurance.noDebts') }}</td></tr>
           </tbody>
           <tfoot v-if="report.insurers.length">
             <tr>
@@ -84,14 +86,14 @@
             </tr>
           </tfoot>
         </table>
-        <p class="text-muted small pad">Aged from the day each claim was sent to the insurer. Drafts are not counted because they have not been sent. As of {{ report.as_of }}.</p>
+        <p class="text-muted small pad">{{ t('insurance.ageFrom') }} {{ t('insurance.asOf', { date: report.as_of }) }}</p>
       </div>
     </template>
 
     <div class="modal-overlay" v-if="active" @click.self="active = null">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="claim-title">
         <div class="modal-header">
-          <h3 id="claim-title">Claim {{ active.claim_number }}</h3>
+          <h3 id="claim-title">{{ t('insurance.claimTitle', { number: active.claim_number }) }}</h3>
           <button class="btn-close" @click="active = null" aria-label="Close">&times;</button>
         </div>
         <div class="modal-body">
@@ -99,43 +101,72 @@
             {{ active.patient_first_name }} {{ active.patient_last_name }} &middot; {{ active.insurer_name }}
             &middot; <span class="badge" :class="badge(active.status)">{{ label(active.status) }}</span>
           </p>
-          <p>Claimed {{ formatCurrency(active.amount_claimed) }}
-            <template v-if="active.amount_approved !== null"> &middot; approved {{ formatCurrency(active.amount_approved) }}</template>
-            &middot; paid {{ formatCurrency(active.amount_paid) }}</p>
-          <p v-if="active.rejection_reason" class="text-danger">Rejected: {{ active.rejection_reason }}</p>
+          <p>{{ t('insurance.claimed') }} {{ formatCurrency(active.amount_claimed) }}
+            <template v-if="active.amount_approved !== null"> &middot; {{ t('insurance.approved') }} {{ formatCurrency(active.amount_approved) }}</template>
+            &middot; {{ t('insurance.paid') }} {{ formatCurrency(active.amount_paid) }}</p>
+          <p v-if="active.rejection_reason" class="text-danger">{{ t('insurance.rejectedPrefix') }} {{ active.rejection_reason }}</p>
+          <p v-if="active.shortfall_resolution" class="text-muted" data-test="shortfall-resolution">
+            {{ t('insurance.shortfall') }}: {{ active.shortfall_resolution === 'patient' ? t('insurance.resolutionPatient') : t('insurance.resolutionWriteOff') }}
+            &middot; {{ active.shortfall_resolution_note }}
+          </p>
 
           <div class="form-group">
-            <label for="claim-ref">Insurer reference</label>
+            <label for="claim-ref">{{ t('insurance.reference') }}</label>
             <input id="claim-ref" v-model.trim="edit.external_reference" />
           </div>
           <div class="form-group">
-            <label for="claim-notes">Notes</label>
+            <label for="claim-notes">{{ t('insurance.notes') }}</label>
             <textarea id="claim-notes" rows="2" v-model="edit.notes"></textarea>
           </div>
-          <button class="btn btn-sm btn-outline" :disabled="busy" @click="saveDetails">Save notes</button>
+          <button class="btn btn-sm btn-outline" :disabled="busy" @click="saveDetails">{{ t('insurance.saveNotes') }}</button>
 
           <div v-if="nextStatuses.length" class="actions-box">
-            <h4>Move this claim</h4>
+            <h4>{{ t('insurance.moveClaim') }}</h4>
             <div class="form-row" v-if="move.status === 'partially_approved'">
-              <div class="form-group"><label for="claim-approved">Amount approved</label><input id="claim-approved" type="number" min="0.01" step="0.01" v-model.number="move.amount_approved" /></div>
+              <div class="form-group"><label for="claim-approved">{{ t('insurance.approvedAmount') }}</label><input id="claim-approved" type="number" min="0.01" step="0.01" v-model.number="move.amount_approved" /></div>
             </div>
             <div class="form-group" v-if="move.status === 'rejected'">
-              <label for="claim-reason">Rejection reason *</label>
+              <label for="claim-reason">{{ t('insurance.rejectionReason') }}</label>
               <input id="claim-reason" v-model.trim="move.rejection_reason" />
             </div>
-            <div class="form-group" v-if="move.status === 'paid'">
-              <label for="claim-paid">Amount received (blank = everything approved and unpaid)</label>
-              <input id="claim-paid" type="number" min="0.01" step="0.01" v-model.number="move.amount_paid" />
-            </div>
-            <div class="form-group" v-if="move.status"><label for="claim-note">Note</label><input id="claim-note" v-model.trim="move.note" /></div>
+            <div class="form-group" v-if="move.status"><label for="claim-note">{{ t('insurance.note') }}</label><input id="claim-note" v-model.trim="move.note" /></div>
             <div class="status-buttons">
               <button v-for="status in nextStatuses" :key="status" class="btn btn-sm" :class="move.status === status ? 'btn-primary' : 'btn-outline'"
                 @click="move.status = status" :data-test="`move-${status}`">{{ moveLabel(status) }}</button>
             </div>
-            <button v-if="move.status" class="btn btn-primary" :disabled="busy" @click="submitMove" data-test="confirm-move">Confirm: {{ moveLabel(move.status) }}</button>
+            <button v-if="move.status" class="btn btn-primary" :disabled="busy" @click="submitMove" data-test="confirm-move">{{ t('insurance.confirm', { action: moveLabel(move.status) }) }}</button>
           </div>
 
-          <h4>History</h4>
+          <div v-if="canRecordPayment" class="actions-box" data-test="record-insurer-payment">
+            <h4>{{ t('insurance.recordPayment') }} · {{ formatCurrency(active.amount_owed) }} {{ t('insurance.stillOwed') }}</h4>
+            <div class="form-group">
+              <label for="insurer-payment-amount">{{ t('insurance.paymentAmount') }}</label>
+              <input id="insurer-payment-amount" type="number" min="0.01" :max="active.amount_owed" step="0.01" v-model.number="payment.amount" />
+            </div>
+            <div class="form-group">
+              <label for="insurer-payment-note">{{ t('insurance.paymentNote') }}</label>
+              <input id="insurer-payment-note" v-model.trim="payment.note" />
+            </div>
+            <button class="btn btn-primary" :disabled="busy" @click="recordPayment" data-test="record-payment">{{ t('insurance.submitPayment') }}</button>
+          </div>
+
+          <div v-if="canResolveShortfall" class="actions-box" data-test="resolve-claim-shortfall">
+            <h4>{{ t('insurance.resolveShortfall') }} · {{ formatCurrency(shortfallAmount) }}</h4>
+            <div class="form-group">
+              <label for="shortfall-resolution">{{ t('insurance.status') }}</label>
+              <select id="shortfall-resolution" v-model="shortfallForm.resolution">
+                <option value="patient">{{ t('insurance.assignToPatient') }}</option>
+                <option value="write_off">{{ t('insurance.writeOff') }}</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="shortfall-reason">{{ t('insurance.reason') }}</label>
+              <input id="shortfall-reason" v-model.trim="shortfallForm.reason" />
+            </div>
+            <button class="btn btn-primary" :disabled="busy" @click="resolveShortfall" data-test="confirm-shortfall">{{ t('insurance.resolve') }}</button>
+          </div>
+
+          <h4>{{ t('insurance.history') }}</h4>
           <ul class="events">
             <li v-for="event in active.events" :key="event.id">
               {{ formatDateTime(event.created_at) }} &middot; {{ event.from_status ? label(event.from_status) + ' → ' : '' }}<strong>{{ label(event.to_status) }}</strong>
@@ -155,14 +186,16 @@ import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { useToast } from '../../store/toast'
 import { formatCurrency, formatDateTime } from '../../utils/helpers'
-import { CLAIM_STATUS_LABELS, CLAIM_STATUS_BADGES, CLAIM_NEXT_STATUSES } from '../../utils/insurance'
+import { CLAIM_STATUS_BADGES, CLAIM_NEXT_STATUSES } from '../../utils/insurance'
+import { useI18n } from '../../i18n'
 
 export default {
   name: 'Claims',
   setup() {
     const toast = useToast()
+    const { t } = useI18n()
     const route = useRoute()
-    const statuses = Object.keys(CLAIM_STATUS_LABELS)
+    const statuses = Object.keys(CLAIM_STATUS_BADGES)
     const tab = ref('claims')
     const claims = ref([])
     const summary = ref({})
@@ -179,15 +212,25 @@ export default {
     const active = ref(null)
     const busy = ref(false)
     const edit = reactive({ external_reference: '', notes: '' })
-    const move = reactive({ status: '', amount_approved: null, rejection_reason: '', amount_paid: null, note: '' })
+    const move = reactive({ status: '', amount_approved: null, rejection_reason: '', note: '' })
+    const payment = reactive({ amount: null, note: '' })
+    const shortfallForm = reactive({ resolution: 'patient', reason: '' })
 
-    const label = status => CLAIM_STATUS_LABELS[status] || status
+    const label = status => t(`insurance.status.${status}`)
     const badge = status => CLAIM_STATUS_BADGES[status] || 'badge-secondary'
-    const moveLabel = status => ({
-      submitted: 'Mark as sent to insurer', approved: 'Approved in full', partially_approved: 'Approved in part',
-      rejected: 'Rejected', paid: 'Payment received'
-    }[status] || label(status))
-    const nextStatuses = computed(() => (active.value ? CLAIM_NEXT_STATUSES[active.value.status] || [] : []))
+    const moveLabel = label
+    const nextStatuses = computed(() => (active.value ? CLAIM_NEXT_STATUSES[active.value.status] || [] : []).filter(status => status !== 'paid'))
+    const canRecordPayment = computed(() => active.value
+      && ['approved', 'partially_approved', 'paid'].includes(active.value.status)
+      && Number(active.value.amount_owed) > 0)
+    const shortfallAmount = computed(() => active.value
+      ? Math.max(0, Number(active.value.amount_claimed) - Number(active.value.amount_paid))
+      : 0)
+    const canResolveShortfall = computed(() => active.value
+      && ['rejected', 'paid'].includes(active.value.status)
+      && !active.value.shortfall_resolution
+      && Number(active.value.amount_paid) >= Number(active.value.amount_approved || 0)
+      && shortfallAmount.value > 0)
 
     const load = async () => {
       loading.value = true
@@ -202,7 +245,7 @@ export default {
         pagination.value = list.data.pagination || { pages: 1 }
         summary.value = sum.data.by_status || {}
       } catch (e) {
-        error.value = e.response?.data?.message || 'Failed to load claims.'
+        error.value = e.response?.data?.message || t('insurance.claimLoadFailed')
       } finally {
         loading.value = false
       }
@@ -220,7 +263,7 @@ export default {
         const { data } = await axios.get('/api/claims/report')
         report.value = data
       } catch (e) {
-        reportError.value = e.response?.data?.message || 'Failed to load the report.'
+        reportError.value = e.response?.data?.message || t('insurance.reportLoadFailed')
       } finally {
         reportLoading.value = false
       }
@@ -232,9 +275,11 @@ export default {
         active.value = data
         edit.external_reference = data.external_reference || ''
         edit.notes = data.notes || ''
-        Object.assign(move, { status: '', amount_approved: null, rejection_reason: '', amount_paid: null, note: '' })
+        Object.assign(move, { status: '', amount_approved: null, rejection_reason: '', note: '' })
+        Object.assign(payment, { amount: null, note: '' })
+        Object.assign(shortfallForm, { resolution: 'patient', reason: '' })
       } catch (e) {
-        toast.error(e.response?.data?.message || 'Failed to open the claim.')
+        toast.error(e.response?.data?.message || t('insurance.claimOpenFailed'))
       }
     }
 
@@ -242,10 +287,10 @@ export default {
       busy.value = true
       try {
         await axios.put(`/api/claims/${active.value.id}`, { notes: edit.notes, external_reference: edit.external_reference })
-        toast.success('Claim updated.')
+        toast.success(t('insurance.claimUpdated'))
         await openClaim(active.value.id)
       } catch (e) {
-        toast.error(e.response?.data?.message || 'Failed to update the claim.')
+        toast.error(e.response?.data?.message || t('insurance.claimUpdateFailed'))
       } finally {
         busy.value = false
       }
@@ -255,43 +300,79 @@ export default {
       const body = { status: move.status }
       if (move.note) body.note = move.note
       if (move.status === 'partially_approved') {
-        if (!(Number(move.amount_approved) > 0)) { toast.warning('Enter the amount the insurer approved.'); return }
+        if (!(Number(move.amount_approved) > 0)) { toast.warning(t('insurance.enterApprovedAmount')); return }
         body.amount_approved = Number(move.amount_approved)
       }
       if (move.status === 'rejected') {
-        if (!move.rejection_reason) { toast.warning('Enter the reason the insurer gave.'); return }
+        if (!move.rejection_reason) { toast.warning(t('insurance.enterRejectionReason')); return }
         body.rejection_reason = move.rejection_reason
       }
-      if (move.status === 'paid' && Number(move.amount_paid) > 0) body.amount_paid = Number(move.amount_paid)
       busy.value = true
       try {
         await axios.post(`/api/claims/${active.value.id}/transition`, body)
-        toast.success('Claim updated.')
+        toast.success(t('insurance.claimUpdated'))
         await openClaim(active.value.id)
         await load()
       } catch (e) {
-        toast.error(e.response?.data?.message || 'Failed to update the claim.')
+        toast.error(e.response?.data?.message || t('insurance.claimUpdateFailed'))
       } finally {
         busy.value = false
       }
     }
 
-    const exportDrafts = async () => {
+    const recordPayment = async () => {
+      const amount = Number(payment.amount)
+      if (!(amount > 0) || amount > Number(active.value.amount_owed)) {
+        toast.warning(t('insurance.enterPaymentAmount'))
+        return
+      }
+      busy.value = true
+      try {
+        await axios.post(`/api/claims/${active.value.id}/payments`, { amount, note: payment.note || undefined })
+        toast.success(t('insurance.claimUpdated'))
+        await openClaim(active.value.id)
+        await load()
+      } catch (e) {
+        toast.error(e.response?.data?.message || t('insurance.claimUpdateFailed'))
+      } finally {
+        busy.value = false
+      }
+    }
+
+    const resolveShortfall = async () => {
+      if (!shortfallForm.reason) {
+        toast.warning(t('insurance.enterResolutionReason'))
+        return
+      }
+      busy.value = true
+      try {
+        await axios.post(`/api/claims/${active.value.id}/resolve-shortfall`, { ...shortfallForm })
+        toast.success(t('insurance.claimUpdated'))
+        await openClaim(active.value.id)
+        await load()
+      } catch (e) {
+        toast.error(e.response?.data?.message || t('insurance.claimUpdateFailed'))
+      } finally {
+        busy.value = false
+      }
+    }
+
+    const exportDrafts = async (format) => {
       exporting.value = true
       try {
         const response = await axios.get('/api/claims/export', {
-          params: { insurer_id: filters.insurer_id, status: 'draft' }, responseType: 'blob'
+          params: { insurer_id: filters.insurer_id, status: 'draft', format }, responseType: 'blob'
         })
         const url = URL.createObjectURL(response.data)
         const link = document.createElement('a')
         link.href = url
-        link.download = `claims-${new Date().toISOString().slice(0, 10)}.csv`
+        link.download = `claims-${new Date().toISOString().slice(0, 10)}.${format}`
         document.body.appendChild(link)
         link.click()
         link.remove()
         URL.revokeObjectURL(url)
       } catch (e) {
-        toast.error('Failed to export the claims.')
+        toast.error(t('insurance.exportFailed'))
       } finally {
         exporting.value = false
       }
@@ -301,16 +382,19 @@ export default {
       try {
         const { data } = await axios.get('/api/insurers')
         insurers.value = data.insurers || []
-      } catch { insurers.value = [] }
+      } catch {
+        toast.error(t('insurance.loadInsurersFailed'))
+      }
       await load()
       if (route.query.claim) await openClaim(route.query.claim)
     })
 
     return {
       statuses, tab, claims, summary, insurers, pagination, page, loading, error, exporting, filters, report,
-      reportLoading, reportError, active, busy, edit, move, nextStatuses, label, badge, moveLabel,
-      load, reload, debouncedReload, setStatus, openOwed, openClaim, saveDetails, submitMove, exportDrafts,
-      formatCurrency, formatDateTime
+      reportLoading, reportError, active, busy, edit, move, payment, shortfallForm, nextStatuses,
+      canRecordPayment, canResolveShortfall, shortfallAmount, label, badge, moveLabel, t,
+      load, reload, debouncedReload, setStatus, openOwed, openClaim, saveDetails, submitMove,
+      recordPayment, resolveShortfall, exportDrafts, formatCurrency, formatDateTime
     }
   }
 }

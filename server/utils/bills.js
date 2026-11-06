@@ -18,7 +18,7 @@ const SETTLED_FILTER = SETTLED_PAYMENT_STATUSES.map(status => `'${status}'`).joi
 // it, and recording a payment and refunding one share the same code path.
 async function recalculateBillPayment(connection, billId) {
   const [rows] = await connection.query(
-    `SELECT b.id, b.net_amount,
+    `SELECT b.id, b.net_amount, b.insurance_writeoff_amount,
             COALESCE((SELECT SUM(amount) FROM payments WHERE bill_id = b.id AND status IN (${SETTLED_FILTER})), 0)
             - COALESCE((SELECT SUM(amount) FROM payment_refunds WHERE bill_id = b.id), 0) AS ledger_paid
      FROM bills b WHERE b.id = ?`,
@@ -30,7 +30,8 @@ async function recalculateBillPayment(connection, billId) {
   // row from turning into a negative bill total.
   const paidAmount = money(Math.max(Number(bill.ledger_paid), 0));
   const netAmount = Number(bill.net_amount);
-  const paymentStatus = paidAmount >= netAmount ? 'paid' : paidAmount > 0 ? 'partial' : 'pending';
+  const payableAmount = money(Math.max(netAmount - Number(bill.insurance_writeoff_amount || 0), 0));
+  const paymentStatus = paidAmount >= payableAmount ? 'paid' : paidAmount > 0 ? 'partial' : 'pending';
   await connection.query(
     'UPDATE bills SET paid_amount = ?, payment_status = ? WHERE id = ?',
     [paidAmount, paymentStatus, billId]

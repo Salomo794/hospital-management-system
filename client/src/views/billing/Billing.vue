@@ -127,15 +127,15 @@
 
           <div v-if="coverage && billForm.patient_id" class="coverage-banner" :class="`coverage-${coverage.status}`" data-test="coverage-banner">
             <template v-if="coverage.status === 'valid'">
-              <strong>{{ coverage.insurer.name }}</strong> covers {{ Number(coverage.insurer.coverage_percent) }}%
-              <span v-if="coverage.member_number"> &middot; member {{ coverage.member_number }}</span>
-              <span v-if="coverage.expiry_date"> &middot; valid until {{ coverage.expiry_date }}</span>
+              <strong>{{ coverage.insurer.name }}</strong> {{ t('insurance.covers', { percent: Number(coverage.insurer.coverage_percent) }) }}
+              <span v-if="coverage.member_number"> &middot; {{ t('insurance.member', { number: coverage.member_number }) }}</span>
+              <span v-if="coverage.expiry_date"> &middot; {{ t('insurance.validUntil', { date: coverage.expiry_date }) }}</span>
               <label class="apply-insurance">
-                <input type="checkbox" v-model="billForm.apply_insurance" data-test="apply-insurance" /> Bill the insurer
+                <input type="checkbox" v-model="billForm.apply_insurance" data-test="apply-insurance" /> {{ t('insurance.billInsurer') }}
               </label>
             </template>
             <template v-else-if="coverage.status !== 'none'">
-              <strong>Insurance will not be applied.</strong> {{ coverage.warning }} The patient pays the full bill.
+              <strong>{{ t('insurance.coverageNotApplied') }}</strong> {{ coverageWarning }} {{ t('insurance.patientPaysFull') }}
             </template>
           </div>
 
@@ -154,13 +154,13 @@
                 </select>
                 <input v-model.number="item.quantity" type="number" min="1" placeholder="Qty" class="input-num" />
                 <input v-model.number="item.unit_price" type="number" min="0" step="0.01" placeholder="Unit Price" class="input-price" required />
-                <label v-if="insuranceApplies" class="item-covered" title="Untick if the insurer does not cover this item">
-                  <input type="checkbox" v-model="item.insurance_covered" /> Insured
+                <label v-if="insuranceApplies" class="item-covered" :title="t('insurance.itemNotCovered')">
+                  <input type="checkbox" v-model="item.insurance_covered" /> {{ t('insurance.covered') }}
                 </label>
                 <button class="btn-remove" @click="removeItem(index)" :disabled="billForm.items.length <= 1">&times;</button>
               </div>
             </div>
-            <button class="btn btn-sm btn-outline btn-add-item" @click="addItem">+ Add Item</button>
+            <button class="btn btn-sm btn-outline btn-add-item" @click="addItem">+ {{ t('insurance.addItem') }}</button>
           </div>
 
           <div class="totals-row">
@@ -170,28 +170,28 @@
             </div>
             <div class="totals-display">
               <div class="total-line">
-                <span>Subtotal:</span>
+                <span>{{ t('insurance.subtotal') }}</span>
                 <span>{{ formatCurrency(subtotal) }}</span>
               </div>
               <div class="total-line">
-                <span>Discount:</span>
+                <span>{{ t('insurance.discount') }}</span>
                 <span class="text-danger">-{{ formatCurrency(billForm.discount || 0) }}</span>
               </div>
               <div class="total-line">
-                <span>Tax (10%):</span>
+                <span>{{ t('insurance.tax') }}</span>
                 <span>{{ formatCurrency(taxAmount) }}</span>
               </div>
               <div class="total-line total-net">
-                <span>Net Amount:</span>
+                <span>{{ t('insurance.netAmount') }}</span>
                 <span>{{ formatCurrency(netAmount) }}</span>
               </div>
               <template v-if="preview && preview.insurance_applied">
                 <div class="total-line" data-test="insurer-share">
-                  <span>Insurer pays ({{ preview.insurer.name }}):</span>
+                  <span>{{ t('insurance.insurerPays', { name: preview.insurer.name }) }}</span>
                   <span>{{ formatCurrency(preview.insurer_share) }}</span>
                 </div>
                 <div class="total-line total-net" data-test="patient-share">
-                  <span>Patient pays:</span>
+                  <span>{{ t('insurance.patientPays') }}</span>
                   <span>{{ formatCurrency(preview.patient_share) }}</span>
                 </div>
               </template>
@@ -237,12 +237,14 @@ import axios from 'axios'
 import { formatDate, formatCurrency, getStatusColor } from '../../utils/helpers'
 import { fetchPaymentMethods } from '../../utils/paymentMethods'
 import { useToast } from '../../store/toast'
+import { useI18n } from '../../i18n'
 
 export default {
   components: { AppIcon },
   name: 'Billing',
   setup() {
     const toast = useToast()
+    const { t } = useI18n()
 
     const bills = ref([])
     const total = ref(0)
@@ -323,6 +325,15 @@ export default {
     let previewRequest = 0
     let previewTimer = null
     const insuranceApplies = computed(() => coverage.value?.status === 'valid' && billForm.apply_insurance)
+    const coverageWarning = computed(() => {
+      if (coverage.value?.status === 'expired') {
+        return t('insurance.coverageExpired', { date: coverage.value.expiry_date })
+      }
+      if (coverage.value?.status === 'inactive') {
+        return t('insurance.coverageInactive', { name: coverage.value.insurer?.name || t('insurance.fieldInsurer') })
+      }
+      return t('insurance.coverageUnlinked', { name: coverage.value?.insurance_provider || t('insurance.fieldInsurer') })
+    })
 
     const loadCoverage = async (patientId) => {
       const requestId = ++coverageRequest
@@ -551,6 +562,8 @@ export default {
       coverage,
       preview,
       insuranceApplies,
+      coverageWarning,
+      t,
       patientResults,
       paymentMethods,
       subtotal,

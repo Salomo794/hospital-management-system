@@ -31,6 +31,9 @@ describe('Claims screen', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    Object.assign(claim, {
+      status: 'submitted', amount_approved: null, amount_paid: 0, amount_owed: 800, shortfall_resolution: null
+    })
     respond()
   })
 
@@ -56,5 +59,43 @@ describe('Claims screen', () => {
     await wrapper.find('[data-test="confirm-move"]').trigger('click')
     await flushPromises()
     expect(axios.post).toHaveBeenCalledWith('/api/claims/7/transition', { status: 'rejected', rejection_reason: 'Not covered' })
+  })
+
+  it('records insurer installments without marking the claim paid early', async () => {
+    claim.status = 'approved'
+    claim.amount_approved = 80
+    claim.amount_paid = 0
+    claim.amount_owed = 80
+    axios.post.mockResolvedValue({ data: {} })
+    const wrapper = mount(Claims, { global: { stubs: { 'router-link': { template: '<a><slot /></a>' } } } })
+    await flushPromises()
+    await wrapper.find('tbody button').trigger('click')
+    await flushPromises()
+    await wrapper.find('#insurer-payment-amount').setValue('30')
+    await wrapper.find('#insurer-payment-note').setValue('First transfer')
+    await wrapper.find('[data-test="record-payment"]').trigger('click')
+    await flushPromises()
+    expect(axios.post).toHaveBeenCalledWith('/api/claims/7/payments', { amount: 30, note: 'First transfer' })
+  })
+
+  it('submits the reason when resolving a rejected claim shortfall', async () => {
+    claim.status = 'rejected'
+    claim.amount_approved = null
+    claim.amount_paid = 0
+    claim.amount_owed = 0
+    claim.shortfall_resolution = null
+    axios.post.mockResolvedValue({ data: {} })
+    const wrapper = mount(Claims, { global: { stubs: { 'router-link': { template: '<a><slot /></a>' } } } })
+    await flushPromises()
+    await wrapper.find('tbody button').trigger('click')
+    await flushPromises()
+    await wrapper.find('#shortfall-resolution').setValue('write_off')
+    await wrapper.find('#shortfall-reason').setValue('Contract adjustment')
+    await wrapper.find('[data-test="confirm-shortfall"]').trigger('click')
+    await flushPromises()
+    expect(axios.post).toHaveBeenCalledWith('/api/claims/7/resolve-shortfall', {
+      resolution: 'write_off',
+      reason: 'Contract adjustment'
+    })
   })
 })

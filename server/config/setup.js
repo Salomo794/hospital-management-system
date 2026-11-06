@@ -16,13 +16,19 @@ const additiveColumns = [
   ['bills', 'insurer_id', 'INT NULL'],
   ['bills', 'insurance_coverage_percent', 'DECIMAL(5,2) NULL'],
   ['bills', 'patient_payable_amount', 'DECIMAL(18,4) NULL'],
+  ['bills', 'insurance_writeoff_amount', 'DECIMAL(18,4) NOT NULL DEFAULT 0'],
   ['bill_items', 'insurance_covered', 'INT NOT NULL DEFAULT 1'],
+  ['claims', 'shortfall_resolution', 'VARCHAR(20) NULL'],
+  ['claims', 'shortfall_resolved_at', 'DATETIME NULL'],
+  ['claims', 'shortfall_resolved_by', 'INT NULL'],
+  ['claims', 'shortfall_resolution_note', 'VARCHAR(400) NULL'],
 ];
 
 // [table, column, referenced table, ON DELETE action]
 const additiveForeignKeys = [
   ['patients', 'insurer_id', 'insurers', 'SET NULL'],
   ['bills', 'insurer_id', 'insurers', 'SET NULL'],
+  ['claims', 'shortfall_resolved_by', 'users', 'SET NULL'],
 ];
 
 const generatedColumns = [

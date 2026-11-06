@@ -56,8 +56,9 @@ Creating an insured bill creates a **draft claim**. Claims are worked by adminis
 | approved / partially approved | paid (records the insurer's payment on the bill) |
 | rejected | submitted (to send it again) |
 
-`paid` is final. Every change is recorded in the claim history and the audit log. Draft claims for one insurer can
-be downloaded as a CSV batch (PDF export is not built).
+Insurer payments can be recorded in installments; the approved balance remains outstanding until it is fully
+received. `paid` is final only after that balance reaches zero. Every change is recorded in the claim history and
+the audit log. Draft claims for one insurer can be downloaded as a CSV or PDF batch for one insurer at a time.
 
 ## Insurers owe us
 
@@ -66,11 +67,25 @@ from the day the claim was sent, plus rejected claims. The dashboard shows the n
 insurers and the amount.
 
 What counts as owed: submitted claims owe the whole amount claimed; approved or partly approved claims owe the
-approved amount not yet paid. Drafts are not sent, rejected claims are disputed, paid claims are settled.
+approved amount not yet paid. A legacy claim marked paid with an approved balance still outstanding remains in the
+ageing report until that balance is collected. Drafts are not sent and rejected claims are disputed.
 
 ## Things to know
 
-- If an insurer approves less than claimed, or rejects a claim, the shortfall stays open on the bill. An admin
-  or receptionist can resolve it explicitly: write it off (with a reason) or move it to the patient, which raises the
-  patient's share on the bill. The bill is never changed once fully settled. Recorded in claim history and audit log.
+- If an insurer approves less than claimed, or rejects a claim, its shortfall stays unresolved until an admin or
+  receptionist explicitly assigns it to the patient or writes it off, with a reason. Assigning it to the patient
+  raises the patient's share; writing it off records a bill adjustment without changing the original net amount.
+  A shortfall cannot be resolved until any approved amount has been fully collected, or after the bill is settled.
+  Resolved claims cannot be resubmitted. Each decision appears in claim history and the audit log.
 - Existing "unpaid bills" totals include the insurer's share that has not been paid yet.
+
+## Rwanda setup and external requirements
+
+RSSB/RAMA, Mutuelle de Santé and private insurer examples are seeded inactive with placeholder percentages. Before
+activating any insurer, obtain and confirm its current plan-specific coverage rules, co-pay, excluded services,
+member validation process, claim forms, and submission requirements from that insurer. Do not rely on the example
+values as Rwanda-wide policy.
+
+The claims module tracks claims and exports batches; it does not connect to insurer systems or submit claims
+automatically. Any electronic submission needs the insurer's approved integration contract, technical
+specification, credentials, and permission to process patient data.

@@ -116,7 +116,7 @@
             <article v-for="bill in bills" :key="bill.id" class="bill-row">
               <div class="bill-summary">
                 <strong>{{ bill.bill_number }}</strong>
-                <span>Total {{ formatCurrency(bill.net_amount) }}<template v-if="Number(bill.insurance_claim_amount) > 0"> · {{ bill.insurer_name || 'Insurer' }} pays {{ formatCurrency(bill.insurance_claim_amount) }} · You pay {{ formatCurrency(bill.patient_payable_amount) }}</template> · Paid {{ formatCurrency(bill.paid_amount) }}</span>
+                <span>{{ t('insurance.netAmount') }} {{ formatCurrency(bill.net_amount) }}<template v-if="Number(bill.insurance_claim_amount) > 0"> · {{ t('insurance.insurerLabel', { name: bill.insurer_name || t('insurance.insurer') }) }} {{ formatCurrency(bill.insurance_claim_amount) }} · {{ t('insurance.patientPays') }} {{ formatCurrency(bill.patient_payable_amount) }}</template> · Paid {{ formatCurrency(bill.paid_amount) }}</span>
               </div>
               <div v-if="canPayBill(bill)" class="payment-controls">
                 <input v-model.number="paymentAmounts[bill.id]" type="number" min="0.01" :max="outstanding(bill)" step="0.01" :disabled="isPayingBill(bill.id)" aria-label="Payment amount" />
@@ -198,6 +198,7 @@ import axios from 'axios'
 import { formatCurrency, formatDate, getStatusColor } from '../../utils/helpers'
 import { getStoredItem, getStoredJson, removeStoredItem, setStoredItem, setStoredJson } from '../../utils/storage'
 import { useUiStore } from '../../store/ui'
+import { useI18n } from '../../i18n'
 
 // The theme control in the header. The store is the same one the staff side uses,
 // so the toggle writes the same key and the page follows the rest of the app.
@@ -213,6 +214,7 @@ const eyeOffIcon = svg('<path d="M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6.4 0 9.8 6.5 9.8
 export default {
   name: 'PatientPortal',
   setup() {
+    const { t } = useI18n()
     const portalApi = axios.create({ baseURL: '/api' })
     const uiStore = useUiStore()
     const token = ref(getStoredItem('portal-token'))
@@ -673,7 +675,7 @@ export default {
       canPayAnything, paymentMethodOptions,
       canPayBill, isBillCancelled, isPayingBill, login, logout, loadPortalData, checkIn, payBill,
       outstanding, formatCurrency, formatDate, formatTime, formatLabel, getStatusColor,
-      uiStore, moonIcon, sunIcon, eyeIcon, eyeOffIcon
+      uiStore, moonIcon, sunIcon, eyeIcon, eyeOffIcon, t
     }
   }
 }
