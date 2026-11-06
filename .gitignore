@@ -27,3 +27,6 @@ deploy/caddy.env
 
 # Local MySQL data directory
 .mysql-data/
+
+# Tooling artifacts
+.qoder/
