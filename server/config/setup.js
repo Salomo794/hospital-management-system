@@ -3,6 +3,27 @@ loadEnvironment();
 
 const pool = require('./database');
 const schemaTables = require('./mysqlSchema');
+const { ensureDefaultInsurers } = require('./insurers');
+
+// Columns added after the first release. New installs get them from the CREATE
+// TABLE statements; databases created earlier get them here. Every entry is
+// additive and nullable (or defaulted), so running setup on live data never
+// rewrites or rejects an existing row.
+const additiveColumns = [
+  ['patients', 'insurer_id', 'INT NULL'],
+  ['patients', 'insurance_policy_holder', 'VARCHAR(255) NULL'],
+  ['patients', 'insurance_expiry_date', 'DATE NULL'],
+  ['bills', 'insurer_id', 'INT NULL'],
+  ['bills', 'insurance_coverage_percent', 'DECIMAL(5,2) NULL'],
+  ['bills', 'patient_payable_amount', 'DECIMAL(18,4) NULL'],
+  ['bill_items', 'insurance_covered', 'INT NOT NULL DEFAULT 1'],
+];
+
+// [table, column, referenced table, ON DELETE action]
+const additiveForeignKeys = [
+  ['patients', 'insurer_id', 'insurers', 'SET NULL'],
+  ['bills', 'insurer_id', 'insurers', 'SET NULL'],
+];
 
 const generatedColumns = [
   ['appointments', 'active_slot', "TINYINT GENERATED ALWAYS AS (CASE WHEN status IN ('scheduled','in_progress','completed') THEN 1 ELSE NULL END) STORED"],
@@ -53,6 +74,31 @@ async function ensureGeneratedColumn(conn, table, column, definition) {
   if (existing.length === 0) {
     await conn.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
   }
+}
+
+async function ensureColumn(conn, table, column, definition) {
+  const [existing] = await conn.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+    [table, column]
+  );
+  if (existing.length === 0) {
+    await conn.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
+  }
+}
+
+async function ensureForeignKey(conn, table, column, referencedTable, onDelete) {
+  const [existing] = await conn.query(
+    `SELECT 1 FROM information_schema.key_column_usage
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?
+       AND referenced_table_name = ?`,
+    [table, column, referencedTable]
+  );
+  if (existing.length > 0) return;
+  await conn.query(
+    `ALTER TABLE \`${table}\` ADD CONSTRAINT \`fk_${table}_${column}\`
+     FOREIGN KEY (\`${column}\`) REFERENCES \`${referencedTable}\`(id) ON DELETE ${onDelete}`
+  );
 }
 
 async function ensureIndex(conn, name, table, columns, unique) {
@@ -147,6 +193,34 @@ async function setup() {
         + `(${summary}). Resolve them and rerun setup.`
       );
     }
+
+    for (const [table, column, definition] of additiveColumns) {
+      await ensureColumn(conn, table, column, definition);
+    }
+    for (const [table, column, referencedTable, onDelete] of additiveForeignKeys) {
+      await ensureForeignKey(conn, table, column, referencedTable, onDelete);
+    }
+
+    // Insurance backfill. All three statements are idempotent and only touch
+    // rows that have not been handled yet.
+    await ensureDefaultInsurers(conn);
+    // Link patients whose free-text provider matches a known insurer by name or
+    // code. The text column is left as it was, so nothing is lost if the match
+    // is wrong; an unmatched value simply stays as typed.
+    await conn.query(`
+      UPDATE patients p
+      JOIN insurers i
+        ON LOWER(TRIM(p.insurance_provider)) = LOWER(i.name)
+        OR LOWER(TRIM(p.insurance_provider)) = LOWER(i.code)
+      SET p.insurer_id = i.id
+      WHERE p.insurer_id IS NULL AND p.insurance_provider IS NOT NULL AND TRIM(p.insurance_provider) <> ''
+    `);
+    // Bills made before insurance existed were wholly the patient's to pay.
+    await conn.query(`
+      UPDATE bills
+      SET patient_payable_amount = GREATEST(net_amount - COALESCE(insurance_claim_amount, 0), 0)
+      WHERE patient_payable_amount IS NULL
+    `);
 
     for (const [table, column, definition] of generatedColumns) {
       await ensureGeneratedColumn(conn, table, column, definition);

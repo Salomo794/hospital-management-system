@@ -311,16 +311,7 @@
 
                 <!-- Section: Insurance -->
                 <div class="form-section-title" style="margin-top:20px">Insurance</div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label>Insurance Provider</label>
-                    <input v-model="form.insurance_provider" placeholder="e.g. BlueCross" />
-                  </div>
-                  <div class="form-group">
-                    <label>Insurance Number</label>
-                    <input v-model="form.insurance_number" placeholder="e.g. INS-123456" />
-                  </div>
-                </div>
+                <InsuranceFields :form="form" id-prefix="new-patient" />
 
                 <!-- Section: Medical Notes -->
                 <div class="form-section-title" style="margin-top:20px">Medical Notes</div>
@@ -379,10 +370,12 @@ import { useConfirm } from '../../store/confirm'
 import { useAuthStore } from '../../store/auth'
 import PatientAccessCard from '../../components/PatientAccessCard.vue'
 import { PHONE_MAX_DIGITS, phoneProblem } from '../../utils/phone'
+import InsuranceFields from '../../components/InsuranceFields.vue'
+import { withInsurancePayload } from '../../utils/insurance'
 
 export default {
   name: 'Patients',
-  components: { PatientAccessCard, AppIcon },
+  components: { PatientAccessCard, AppIcon, InsuranceFields },
 
   setup() {
     const toast     = useToast()
@@ -426,6 +419,7 @@ export default {
       blood_type: '', phone: '', email: '', address: '',
       emergency_contact_name: '', emergency_contact_phone: '',
       insurance_provider: '', insurance_number: '',
+      insurer_id: '', insurance_policy_holder: '', insurance_expiry_date: '',
       allergies: '', chronic_conditions: ''
     })
     const form = ref(emptyForm())
@@ -487,6 +481,9 @@ export default {
         emergency_contact_phone: patient.emergency_contact_phone || '',
         insurance_provider:      patient.insurance_provider      || '',
         insurance_number:        patient.insurance_number        || '',
+        insurer_id:              patient.insurer_id              || '',
+        insurance_policy_holder: patient.insurance_policy_holder || '',
+        insurance_expiry_date:   patient.insurance_expiry_date ? String(patient.insurance_expiry_date).slice(0, 10) : '',
         allergies:          patient.allergies          || '',
         chronic_conditions: patient.chronic_conditions || '',
       }
@@ -531,13 +528,13 @@ export default {
       saving.value = true
       try {
         if (editingPatient.value) {
-          await axios.put(`/api/patients/${editingPatient.value.id}`, form.value)
+          await axios.put(`/api/patients/${editingPatient.value.id}`, withInsurancePayload(form.value))
           toast.success('Patient updated successfully.')
           closeModal()
           loadPatients()
         } else {
           // POST returns { patient, plain_pin }
-          const { data } = await axios.post('/api/patients', form.value)
+          const { data } = await axios.post('/api/patients', withInsurancePayload(form.value))
           closeModal()
           // Show the access card with all details
           newPatientData.value = data.patient

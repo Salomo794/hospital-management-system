@@ -5,7 +5,8 @@ const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validatePatient } = require('../middleware/validation');
 const { ApiError, asyncHandler, getPagination, isDateOnly, parseInteger } = require('../utils/http');
-const { randomUUID, generateMrn, generateAccessCode, generatePortalPin } = require('../utils/ids');
+const ids = require('../utils/ids');
+const { randomUUID, generateMrn, generatePortalPin } = ids;
 const { recordAudit, pick } = require('../utils/audit');
 const { readPatientData, readPatientDataInBulk, writePatientData } = require('../middleware/rateLimit');
 
@@ -13,6 +14,30 @@ const CLINICAL_ROLES = ['admin', 'receptionist', 'doctor', 'nurse'];
 const GENDERS = ['male', 'female', 'other'];
 const BLOOD_TYPES = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 const PATIENT_STATUSES = ['active', 'inactive', 'deceased'];
+
+// A patient's insurer is a link to the insurers table, not free text, so that
+// bills can be split and claims raised against a real record. The provider name
+// is still written to patients.insurance_provider alongside it: the portal, the
+// AI assistant and any older report read that column, and keeping the two in
+// step means none of them has to change.
+async function requireInsurer(insurerId, { currentInsurerId = null } = {}) {
+  const [rows] = await pool.query('SELECT id, name, is_active FROM insurers WHERE id = ?', [insurerId]);
+  if (rows.length === 0) throw new ApiError(400, 'Insurer not found');
+  // An inactive insurer can stay on a patient who already has it, but cannot be
+  // newly chosen: it has been switched off because its terms are not confirmed.
+  if (Number(rows[0].is_active) !== 1 && Number(insurerId) !== Number(currentInsurerId)) {
+    throw new ApiError(400, `${rows[0].name} is not active. An administrator must activate it first.`);
+  }
+  return rows[0];
+}
+
+function readInsurerId(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) throw new ApiError(400, 'insurer_id must be a positive integer');
+  return parsed;
+}
 
 function withoutPortalPin(patient) {
   const { portal_pin, portal_session_version, ...safePatient } = patient;
@@ -26,19 +51,31 @@ function withoutPortalPin(patient) {
 // expected outcome as the table fills rather than a broken random source. Detect
 // it so the insert can be retried with a fresh code.
 function isAccessCodeConflict(error) {
-  return /UNIQUE constraint failed: patients\.access_code/i.test(String(error?.message || ''));
+  const message = String(error?.message || '');
+  // MySQL words it "Duplicate entry '1234' for key 'patients.access_code'" (older
+  // versions name the index without the table prefix); the first form is SQLite's.
+  return /UNIQUE constraint failed: patients\.access_code/i.test(message)
+    || (error?.code === 'ER_DUP_ENTRY' && /for key '(?:patients\.)?access_code'/i.test(message));
 }
 
 function validatePatientUpdates(body, currentRole) {
   const allowed = [
     'first_name', 'last_name', 'date_of_birth', 'gender', 'blood_type',
     'phone', 'email', 'address', 'emergency_contact_name', 'emergency_contact_phone',
-    'insurance_provider', 'insurance_number', 'allergies', 'chronic_conditions', 'status',
+    'insurance_provider', 'insurance_number', 'insurer_id', 'insurance_policy_holder',
+    'insurance_expiry_date', 'allergies', 'chronic_conditions', 'status',
   ];
   const updates = {};
   for (const field of allowed) {
     if (body[field] === undefined) continue;
     const value = typeof body[field] === 'string' ? body[field].trim() : body[field];
+    if (field === 'insurer_id') {
+      updates.insurer_id = readInsurerId(value);
+      continue;
+    }
+    if (field === 'insurance_expiry_date' && value && !isDateOnly(value)) {
+      throw new ApiError(400, 'insurance_expiry_date must use YYYY-MM-DD');
+    }
     if (['first_name', 'last_name'].includes(field) && !value) {
       throw new ApiError(400, `${field} cannot be empty`);
     }
@@ -128,9 +165,17 @@ router.get('/:id', authenticate, authorize(...CLINICAL_ROLES), readPatientData, 
 router.post('/', authenticate, authorize(...CLINICAL_ROLES), writePatientData, validatePatient, asyncHandler(async (req, res) => {
   const {
     first_name, last_name, date_of_birth, gender, blood_type, phone, email, address,
-    emergency_contact_name, emergency_contact_phone, insurance_provider, insurance_number,
-    allergies, chronic_conditions,
+    emergency_contact_name, emergency_contact_phone, insurance_number,
+    insurance_policy_holder, allergies, chronic_conditions,
   } = req.body;
+  let { insurance_provider } = req.body;
+  const insurerId = readInsurerId(req.body.insurer_id) ?? null;
+  const insuranceExpiry = req.body.insurance_expiry_date ? String(req.body.insurance_expiry_date).trim() : null;
+  if (insuranceExpiry && !isDateOnly(insuranceExpiry)) throw new ApiError(400, 'insurance_expiry_date must use YYYY-MM-DD');
+  if (insurerId) {
+    const insurer = await requireInsurer(insurerId);
+    insurance_provider = insurer.name;
+  }
 
   const uuid = randomUUID();
   const mrn = generateMrn();
@@ -143,19 +188,22 @@ router.post('/', authenticate, authorize(...CLINICAL_ROLES), writePatientData, v
   const maxAccessCodeAttempts = 50;
   let result;
   for (let attempt = 0; attempt < maxAccessCodeAttempts; attempt += 1) {
-    const accessCode = generateAccessCode();
+    const accessCode = ids.generateAccessCode();
     try {
       [result] = await pool.query(
         `INSERT INTO patients
           (uuid, mrn, access_code, portal_pin, first_name, last_name, date_of_birth, gender, blood_type,
            phone, email, address, emergency_contact_name, emergency_contact_phone,
-           insurance_provider, insurance_number, allergies, chronic_conditions)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           insurance_provider, insurance_number, insurer_id, insurance_policy_holder, insurance_expiry_date,
+           allergies, chronic_conditions)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           uuid, mrn, accessCode, hashedPin, first_name.trim(), last_name.trim(), date_of_birth, gender,
           blood_type || null, phone || null, email || null, address || null,
           emergency_contact_name || null, emergency_contact_phone || null,
-          insurance_provider || null, insurance_number || null, allergies || null, chronic_conditions || null,
+          insurance_provider || null, insurance_number || null, insurerId,
+          insurance_policy_holder ? String(insurance_policy_holder).trim() || null : null, insuranceExpiry,
+          allergies || null, chronic_conditions || null,
         ]
       );
       break;
@@ -203,9 +251,18 @@ router.post('/:id/portal-pin', authenticate, authorize('admin', 'receptionist'),
 
 router.put('/:id', authenticate, authorize(...CLINICAL_ROLES), writePatientData, asyncHandler(async (req, res) => {
   const id = parseInteger(req.params.id, 'id', { min: 1 });
-  const [existing] = await pool.query('SELECT id FROM patients WHERE id = ?', [id]);
+  const [existing] = await pool.query('SELECT * FROM patients WHERE id = ?', [id]);
   if (existing.length === 0) throw new ApiError(404, 'Patient not found');
   const updates = validatePatientUpdates(req.body, req.user.role);
+  if (updates.insurer_id !== undefined) {
+    if (updates.insurer_id === null) {
+      // Unlinking clears the provider name too, unless the caller supplied one.
+      if (updates.insurance_provider === undefined) updates.insurance_provider = null;
+    } else {
+      const insurer = await requireInsurer(updates.insurer_id, { currentInsurerId: existing[0].insurer_id });
+      updates.insurance_provider = insurer.name;
+    }
+  }
   const fields = Object.keys(updates);
   const values = fields.map(field => updates[field]);
   values.push(id);

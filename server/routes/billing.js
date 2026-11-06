@@ -27,13 +27,89 @@ const {
   cancelPendingPayment,
 } = require('../services/mobileMoneyPayments');
 const { recordAudit, pick } = require('../utils/audit');
-const { money, recalculateBillPayment } = require('../utils/bills');
+const { money, patientBalance, patientBalanceById, recalculateBillPayment } = require('../utils/bills');
+const { computeInsuranceSplit, coverageStatus } = require('../utils/insurance');
 const { readPatientData, readPatientDataInBulk, writePatientData } = require('../middleware/rateLimit');
 const { zonedDate, zonedDayRange } = require('../config/time');
 const { toCsv } = require('../utils/csv');
 
 const BILLING_ROLES = ['admin', 'receptionist'];
 const BILL_STATUSES = ['pending', 'partial', 'paid', 'cancelled'];
+
+const isTruthyFlag = value => value === true || value === 1 || value === '1' || value === 'true';
+
+// Validates the line items and works out the bill's totals. Shared by creating a
+// bill and previewing one, so the figures shown before saving are the ones saved.
+// Each item may carry `insurance_covered: false` to keep it out of the insurer's
+// share (for example a private-room upgrade).
+function calculateBill({ items, discount, tax }) {
+  if (!Array.isArray(items) || items.length === 0) throw new ApiError(400, 'At least one bill item is required');
+  const normalizedItems = items.map((item, index) => {
+    if (!item || typeof item !== 'object') throw new ApiError(400, `Bill item ${index + 1} is invalid`);
+    const description = typeof item.description === 'string' ? item.description.trim() : '';
+    const category = typeof item.category === 'string' ? item.category.trim() : '';
+    if (!description || !category) throw new ApiError(400, `Bill item ${index + 1} requires description and category`);
+    const quantity = parseInteger(item.quantity ?? 1, `item ${index + 1} quantity`, { min: 1 });
+    const unitPrice = money(parseFiniteNumber(item.unit_price, `item ${index + 1} unit_price`, { min: 0 }));
+    const referenceId = item.reference_id === undefined || item.reference_id === null || item.reference_id === ''
+      ? null
+      : parseInteger(item.reference_id, `item ${index + 1} reference_id`, { min: 1 });
+    const insuranceCovered = item.insurance_covered === undefined || item.insurance_covered === null
+      ? true
+      : !(item.insurance_covered === false || item.insurance_covered === 0 || item.insurance_covered === '0' || item.insurance_covered === 'false');
+    return {
+      description,
+      category,
+      referenceId,
+      quantity,
+      unitPrice,
+      total: money(quantity * unitPrice),
+      insuranceCovered,
+    };
+  });
+
+  const totalAmount = money(normalizedItems.reduce((sum, item) => sum + item.total, 0));
+  const discountAmount = money(discount === undefined || discount === null || discount === '' ? 0 : parseFiniteNumber(discount, 'discount', { min: 0 }));
+  if (discountAmount > totalAmount) throw new ApiError(400, 'discount cannot exceed the subtotal');
+  const taxableAmount = totalAmount - discountAmount;
+  const taxAmount = money(tax === undefined || tax === null || tax === ''
+    ? taxableAmount * 0.10
+    : parseFiniteNumber(tax, 'tax', { min: 0 }));
+  const netAmount = money(taxableAmount + taxAmount);
+  if (!Number.isFinite(netAmount) || netAmount < 0) throw new ApiError(400, 'Bill net amount is invalid');
+  return { normalizedItems, totalAmount, discountAmount, taxAmount, netAmount };
+}
+
+// Decides whether insurance applies to this bill and, if so, how it is split.
+// A patient whose cover is expired, switched off or unlinked is billed as
+// self-pay and the reason is returned so the screen can say so, rather than
+// the bill silently carrying (or silently dropping) an insurer's share.
+async function planInsurance(connection, { patientId, applyInsurance, figures }) {
+  const [patients] = await connection.query(
+    'SELECT id, insurer_id, insurance_provider, insurance_number, insurance_expiry_date FROM patients WHERE id = ?',
+    [patientId]
+  );
+  const patient = patients[0];
+  const none = { insurer: null, coverage: { status: 'none', warning: null }, insurerShare: 0, patientShare: figures.netAmount, coveredNet: 0 };
+  if (!patient) return none;
+  let insurer = null;
+  if (patient.insurer_id) {
+    const [rows] = await connection.query('SELECT * FROM insurers WHERE id = ?', [patient.insurer_id]);
+    insurer = rows[0] || null;
+  }
+  const coverage = coverageStatus(patient, insurer, zonedDate());
+  if (!applyInsurance) {
+    return { ...none, insurer, coverage: { ...coverage, warning: null }, skipped: coverage.status === 'valid' };
+  }
+  if (coverage.status !== 'valid') return { ...none, insurer, coverage };
+  const split = computeInsuranceSplit({
+    items: figures.normalizedItems.map(item => ({ total: item.total, covered: item.insuranceCovered })),
+    net: figures.netAmount,
+    coveragePercent: insurer.coverage_percent,
+    copayFixed: insurer.copay_fixed,
+  });
+  return { insurer, coverage, ...split };
+}
 
 // Rejects the request outright when no provider is configured, so the UI and
 // the API agree on availability instead of the form failing at submit time.
@@ -103,6 +179,53 @@ router.get('/summary', authenticate, authorize(...BILLING_ROLES), asyncHandler(a
 // Declared before '/:id' so the literal path is not swallowed by the bill lookup.
 router.get('/payment-methods', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
   res.json({ payment_methods: PAYMENT_METHODS });
+}));
+
+// What cover a patient has today, so the bill form can warn before anything is
+// saved. Declared before '/:id' like the other literal paths.
+router.get('/coverage/:patientId', authenticate, authorize(...BILLING_ROLES), readPatientData, asyncHandler(async (req, res) => {
+  const patientId = parseInteger(req.params.patientId, 'patientId', { min: 1 });
+  const [patients] = await pool.query(
+    `SELECT id, insurer_id, insurance_provider, insurance_number, insurance_policy_holder, insurance_expiry_date
+     FROM patients WHERE id = ?`,
+    [patientId]
+  );
+  if (patients.length === 0) throw new ApiError(404, 'Patient not found');
+  const patient = patients[0];
+  let insurer = null;
+  if (patient.insurer_id) {
+    const [rows] = await pool.query('SELECT id, name, type, coverage_percent, copay_fixed, is_active FROM insurers WHERE id = ?', [patient.insurer_id]);
+    insurer = rows[0] || null;
+  }
+  const coverage = coverageStatus(patient, insurer, zonedDate());
+  res.json({
+    ...coverage,
+    insurer,
+    member_number: patient.insurance_number || null,
+    policy_holder: patient.insurance_policy_holder || null,
+    expiry_date: patient.insurance_expiry_date ? String(patient.insurance_expiry_date).slice(0, 10) : null,
+  });
+}));
+
+// Works out a bill's totals and insurance split without saving anything, so the
+// form can show the patient's share as items are added.
+router.post('/preview', authenticate, authorize(...BILLING_ROLES), readPatientData, asyncHandler(async (req, res) => {
+  const patientId = parseInteger(req.body?.patient_id, 'patient_id', { min: 1 });
+  const figures = calculateBill(req.body || {});
+  const applyInsurance = req.body?.apply_insurance === undefined ? true : isTruthyFlag(req.body.apply_insurance);
+  const plan = await planInsurance(pool, { patientId, applyInsurance, figures });
+  res.json({
+    total_amount: figures.totalAmount,
+    discount: figures.discountAmount,
+    tax: figures.taxAmount,
+    net_amount: figures.netAmount,
+    insurer: plan.insurer ? { id: plan.insurer.id, name: plan.insurer.name, coverage_percent: plan.insurer.coverage_percent } : null,
+    coverage_status: plan.coverage.status,
+    insurance_warning: plan.coverage.warning,
+    insurance_applied: plan.insurerShare > 0,
+    insurer_share: plan.insurerShare,
+    patient_share: plan.patientShare,
+  });
 }));
 
 // Whether the mobile money form should be offered, and with which networks.
@@ -208,8 +331,15 @@ router.post('/:id/mobile-money', authenticate, authorize(...BILLING_ROLES), writ
     if (bills.length === 0) throw new ApiError(404, 'Bill not found');
     const bill = bills[0];
     if (bill.payment_status === 'cancelled') throw new ApiError(409, 'Payments cannot be recorded for a cancelled bill');
-    const outstanding = money(Number(bill.net_amount) - Number(bill.paid_amount));
-    if (outstanding <= 0) throw new ApiError(409, 'This bill has no outstanding balance');
+    // For an insured bill this is the patient's share only; the insurer's share
+    // is never charged to the patient's phone.
+    const balance = await patientBalance(connection, bill);
+    const outstanding = balance.outstanding;
+    if (outstanding <= 0) {
+      throw new ApiError(409, balance.insured
+        ? 'The patient has nothing left to pay on this bill; the remainder is due from the insurer'
+        : 'This bill has no outstanding balance');
+    }
     return createPendingPayment({
       connection,
       req,
@@ -347,11 +477,18 @@ router.get('/:id', authenticate, authorize(...BILLING_ROLES), readPatientData, a
   const id = parseInteger(req.params.id, 'id', { min: 1 });
   const [bill] = await pool.query(
     `SELECT b.*, p.first_name as patient_first_name, p.last_name as patient_last_name, p.mrn,
-            p.phone as patient_phone, p.email as patient_email, p.address as patient_address
-     FROM bills b JOIN patients p ON b.patient_id = p.id WHERE b.id = ?`,
+            p.phone as patient_phone, p.email as patient_email, p.address as patient_address,
+            i.name AS insurer_name
+     FROM bills b JOIN patients p ON b.patient_id = p.id
+     LEFT JOIN insurers i ON i.id = b.insurer_id WHERE b.id = ?`,
     [id]
   );
   if (bill.length === 0) throw new ApiError(404, 'Bill not found');
+  const [claimRows] = await pool.query(
+    'SELECT id, claim_number, status, amount_claimed, amount_approved, amount_paid FROM claims WHERE bill_id = ?',
+    [id]
+  );
+  const patient_balance = await patientBalanceById(pool, id);
   const [items] = await pool.query('SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id', [id]);
   const [payments] = await pool.query(
     `SELECT pay.*,
@@ -367,7 +504,7 @@ router.get('/:id', authenticate, authorize(...BILLING_ROLES), readPatientData, a
      WHERE r.bill_id = ? ORDER BY r.refund_date DESC`,
     [id]
   );
-  res.json({ ...bill[0], items, payments, refunds });
+  res.json({ ...bill[0], items, payments, refunds, claim: claimRows[0] || null, patient_balance });
 }));
 
 router.post('/', authenticate, authorize(...BILLING_ROLES), writePatientData, asyncHandler(async (req, res) => {
@@ -377,35 +514,11 @@ router.post('/', authenticate, authorize(...BILLING_ROLES), writePatientData, as
   if (payment_method && !isPaymentMethod(payment_method)) throw new ApiError(400, 'Invalid payment method');
   if (due_date && !isDateOnly(due_date)) throw new ApiError(400, 'due_date must use YYYY-MM-DD');
 
-  const normalizedItems = items.map((item, index) => {
-    if (!item || typeof item !== 'object') throw new ApiError(400, `Bill item ${index + 1} is invalid`);
-    const description = typeof item.description === 'string' ? item.description.trim() : '';
-    const category = typeof item.category === 'string' ? item.category.trim() : '';
-    if (!description || !category) throw new ApiError(400, `Bill item ${index + 1} requires description and category`);
-    const quantity = parseInteger(item.quantity ?? 1, `item ${index + 1} quantity`, { min: 1 });
-    const unitPrice = money(parseFiniteNumber(item.unit_price, `item ${index + 1} unit_price`, { min: 0 }));
-    const referenceId = item.reference_id === undefined || item.reference_id === null || item.reference_id === ''
-      ? null
-      : parseInteger(item.reference_id, `item ${index + 1} reference_id`, { min: 1 });
-    return {
-      description,
-      category,
-      referenceId,
-      quantity,
-      unitPrice,
-      total: money(quantity * unitPrice),
-    };
-  });
-
-  const totalAmount = money(normalizedItems.reduce((sum, item) => sum + item.total, 0));
-  const discountAmount = money(discount === undefined || discount === null || discount === '' ? 0 : parseFiniteNumber(discount, 'discount', { min: 0 }));
-  if (discountAmount > totalAmount) throw new ApiError(400, 'discount cannot exceed the subtotal');
-  const taxableAmount = totalAmount - discountAmount;
-  const taxAmount = money(tax === undefined || tax === null || tax === ''
-    ? taxableAmount * 0.10
-    : parseFiniteNumber(tax, 'tax', { min: 0 }));
-  const netAmount = money(taxableAmount + taxAmount);
-  if (!Number.isFinite(netAmount) || netAmount < 0) throw new ApiError(400, 'Bill net amount is invalid');
+  const { normalizedItems, totalAmount, discountAmount, taxAmount, netAmount } = calculateBill({ items, discount, tax });
+  // Insurance is applied automatically when the patient has valid cover. Send
+  // apply_insurance: false to bill the patient directly (for example when they
+  // choose to pay privately).
+  const applyInsurance = req.body.apply_insurance === undefined ? true : isTruthyFlag(req.body.apply_insurance);
 
   const [patient] = await pool.query('SELECT id FROM patients WHERE id = ? AND status = ?', [patientId, 'active']);
   if (patient.length === 0) throw new ApiError(400, 'Patient not found or inactive');
@@ -418,23 +531,63 @@ router.post('/', authenticate, authorize(...BILLING_ROLES), writePatientData, as
   const bill = await withTransaction(pool, async connection => {
     const uuid = randomUUID();
     const billNumber = generateRecordNumber('BIL');
+    // Decided inside the transaction so the split is computed from the same
+    // patient and insurer rows the bill is saved against.
+    const plan = await planInsurance(connection, {
+      patientId,
+      applyInsurance,
+      figures: { normalizedItems, netAmount },
+    });
+    const insured = plan.insurerShare > 0;
     const [result] = await connection.query(
       `INSERT INTO bills
        (uuid, bill_number, patient_id, appointment_id, total_amount, discount, tax, net_amount,
-        payment_method, due_date, notes, created_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        payment_method, insurer_id, insurance_coverage_percent, insurance_claim_amount,
+        patient_payable_amount, due_date, notes, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         uuid, billNumber, patientId, appointment_id || null, totalAmount, discountAmount, taxAmount,
-        netAmount, payment_method || null, due_date || null, notes || null, req.user.id,
+        netAmount, payment_method || null,
+        insured ? plan.insurer.id : null,
+        insured ? plan.insurer.coverage_percent : null,
+        plan.insurerShare,
+        plan.patientShare,
+        due_date || null, notes || null, req.user.id,
       ]
     );
     for (const item of normalizedItems) {
       await connection.query(
         `INSERT INTO bill_items
-         (bill_id, description, category, reference_id, quantity, unit_price, total)
-         VALUES (?,?,?,?,?,?,?)`,
-        [result.insertId, item.description, item.category, item.referenceId, item.quantity, item.unitPrice, item.total]
+         (bill_id, description, category, reference_id, quantity, unit_price, total, insurance_covered)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        [result.insertId, item.description, item.category, item.referenceId, item.quantity, item.unitPrice, item.total, item.insuranceCovered ? 1 : 0]
       );
+    }
+    // The claim starts as a draft the moment the bill exists, so no insured bill
+    // can be forgotten: it shows up on the Claims screen to be submitted.
+    let claim = null;
+    if (insured) {
+      const claimNumber = generateRecordNumber('CLM');
+      const [claimResult] = await connection.query(
+        `INSERT INTO claims (uuid, claim_number, bill_id, insurer_id, patient_id, status, amount_claimed, created_by)
+         VALUES (?,?,?,?,?,'draft',?,?)`,
+        [randomUUID(), claimNumber, result.insertId, plan.insurer.id, patientId, plan.insurerShare, req.user.id]
+      );
+      await connection.query(
+        `INSERT INTO claim_events (claim_id, from_status, to_status, amount, note, user_id)
+         VALUES (?,NULL,'draft',?,?,?)`,
+        [claimResult.insertId, plan.insurerShare, 'Created with the bill', req.user.id]
+      );
+      claim = { id: claimResult.insertId, claim_number: claimNumber, status: 'draft', amount_claimed: plan.insurerShare };
+      await recordAudit({
+        req,
+        connection,
+        action: 'claim.created',
+        table: 'claims',
+        recordId: claimResult.insertId,
+        summary: `${claimNumber} for ${plan.insurer.name}: ${plan.insurerShare} on ${billNumber}`,
+        after: { claim_number: claimNumber, bill_id: result.insertId, insurer_id: plan.insurer.id, amount_claimed: plan.insurerShare },
+      });
     }
     const [created] = await connection.query('SELECT * FROM bills WHERE id = ?', [result.insertId]);
     const [createdItems] = await connection.query('SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id', [result.insertId]);
@@ -487,9 +640,25 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
     if (bills.length === 0) throw new ApiError(404, 'Bill not found');
     const bill = bills[0];
     if (bill.payment_status === 'cancelled') throw new ApiError(409, 'Payments cannot be recorded for a cancelled bill');
-    const outstanding = money(Number(bill.net_amount) - Number(bill.paid_amount));
-    if (outstanding <= 0) throw new ApiError(409, 'This bill has no outstanding balance');
-    if (amount > outstanding) throw new ApiError(400, `Payment cannot exceed the outstanding balance of ${outstanding}`);
+    // An insured bill is settled in two parts. The desk collects the patient's
+    // share; the insurer's share arrives when its claim is marked paid, which
+    // records the 'insurance' payment itself. Taking an insurance payment here
+    // would let the claim be paid twice, so it is refused for insured bills.
+    const balance = await patientBalance(connection, bill);
+    if (balance.insured && paymentMethod === 'insurance') {
+      throw new ApiError(400, 'Insurance payments are recorded by marking the claim as paid on the Claims screen');
+    }
+    const outstanding = balance.outstanding;
+    if (outstanding <= 0) {
+      throw new ApiError(409, balance.insured
+        ? 'The patient has nothing left to pay on this bill; the remainder is due from the insurer'
+        : 'This bill has no outstanding balance');
+    }
+    if (amount > outstanding) {
+      throw new ApiError(400, balance.insured
+        ? `Payment cannot exceed the patient's balance of ${outstanding} (the insurer pays the rest)`
+        : `Payment cannot exceed the outstanding balance of ${outstanding}`);
+    }
 
     const uuid = randomUUID();
     const paymentNumber = generateRecordNumber('PAY');

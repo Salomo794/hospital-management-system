@@ -38,8 +38,17 @@
             <div class="info-row"><label>Discount:</label><span>-{{ formatCurrency(bill.discount) }}</span></div>
             <div class="info-row"><label>Tax:</label><span>{{ formatCurrency(bill.tax) }}</span></div>
             <div class="info-row total"><label>Net Amount:</label><span>{{ formatCurrency(bill.net_amount) }}</span></div>
+            <template v-if="isInsured">
+              <div class="info-row" data-test="insurer-share"><label>Insurer ({{ bill.insurer_name || 'insurer' }}) pays:</label><span>{{ formatCurrency(bill.insurance_claim_amount) }}</span></div>
+              <div class="info-row" data-test="patient-share"><label>Patient pays:</label><span>{{ formatCurrency(bill.patient_payable_amount) }}</span></div>
+              <div class="info-row" v-if="bill.claim">
+                <label>Claim:</label>
+                <span><router-link :to="{ path: '/claims', query: { claim: bill.claim.id } }">{{ bill.claim.claim_number }}</router-link>
+                  <span class="badge" :class="claimBadge(bill.claim.status)" style="margin-left:6px">{{ claimLabel(bill.claim.status) }}</span></span>
+              </div>
+            </template>
             <div class="info-row"><label>Paid:</label><span class="text-success">{{ formatCurrency(bill.paid_amount) }}</span></div>
-            <div class="info-row"><label>Balance:</label><span class="text-danger">{{ formatCurrency(outstandingBalance) }}</span></div>
+            <div class="info-row"><label>{{ isInsured ? 'Patient balance:' : 'Balance:' }}</label><span class="text-danger">{{ formatCurrency(outstandingBalance) }}</span></div>
           </div>
         </div>
       </div>
@@ -47,7 +56,7 @@
       <div class="card" style="margin-top:16px">
         <div class="card-header"><h3>Bill Items</h3></div>
         <table class="data-table">
-          <thead><tr><th>Description</th><th>Category</th><th>Qty</th><th>Unit Price</th><th>Total</th></tr></thead>
+          <thead><tr><th>Description</th><th>Category</th><th>Qty</th><th>Unit Price</th><th>Total</th><th v-if="isInsured">Insurer</th></tr></thead>
           <tbody>
             <tr v-for="item in bill.items" :key="item.id">
               <td>{{ item.description }}</td>
@@ -55,6 +64,7 @@
               <td>{{ item.quantity }}</td>
               <td>{{ formatCurrency(item.unit_price) }}</td>
               <td>{{ formatCurrency(item.total) }}</td>
+              <td v-if="isInsured">{{ Number(item.insurance_covered) ? 'Covered' : 'Not covered' }}</td>
             </tr>
           </tbody>
         </table>
@@ -302,6 +312,7 @@ import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { useToast } from '../../store/toast'
 import { formatDate, formatDateTime, formatCurrency, getStatusColor } from '../../utils/helpers'
+import { CLAIM_STATUS_LABELS, CLAIM_STATUS_BADGES } from '../../utils/insurance'
 import { fetchPaymentMethods, fetchMobileMoneyConfig, paymentMethodLabel, MOBILE_MONEY_METHOD, disabledMobileMoney } from '../../utils/paymentMethods'
 
 export default {
@@ -326,7 +337,17 @@ export default {
     const mobileMoneyMode = ref('assisted')
     const pendingCharge = ref(null)
     const checkingPending = ref(false)
-    const outstandingBalance = computed(() => Math.max(Number(bill.value?.net_amount || 0) - Number(bill.value?.paid_amount || 0), 0))
+    // On an insured bill the desk only collects the patient's share; the
+    // insurer's share is settled through its claim.
+    const isInsured = computed(() => !!bill.value?.insurer_id && Number(bill.value?.insurance_claim_amount) > 0)
+    const outstandingBalance = computed(() => {
+      if (bill.value?.patient_balance !== undefined && bill.value?.patient_balance !== null) {
+        return Math.max(Number(bill.value.patient_balance) || 0, 0)
+      }
+      return Math.max(Number(bill.value?.net_amount || 0) - Number(bill.value?.paid_amount || 0), 0)
+    })
+    const claimLabel = status => CLAIM_STATUS_LABELS[status] || status
+    const claimBadge = status => CLAIM_STATUS_BADGES[status] || 'badge-secondary'
 
     // The button has to say what pressing it actually does. "Send Request"
     // leaves the bill unpaid, "Record Payment" settles it now, and mixing the
@@ -548,7 +569,7 @@ export default {
     return {
       bill, loading, error, showPaymentModal, recordingPayment, paymentForm, paymentMethods,
       staffPaymentMethods, mobileMoneyConfig, mobileMoneyForm, mobileMoneyMode, pendingCharge, checkingPending,
-      outstandingBalance, submitLabel, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel,
+      isInsured, claimLabel, claimBadge, outstandingBalance, submitLabel, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel,
       checkPendingCharge, dismissPending, MOBILE_MONEY_METHOD,
       showRefundModal, processingRefund, refundTarget, refundForm,
       refundableFor, openRefundModal, closeRefundModal, submitRefund,

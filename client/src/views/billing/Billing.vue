@@ -125,6 +125,20 @@
             </div>
           </div>
 
+          <div v-if="coverage && billForm.patient_id" class="coverage-banner" :class="`coverage-${coverage.status}`" data-test="coverage-banner">
+            <template v-if="coverage.status === 'valid'">
+              <strong>{{ coverage.insurer.name }}</strong> covers {{ Number(coverage.insurer.coverage_percent) }}%
+              <span v-if="coverage.member_number"> &middot; member {{ coverage.member_number }}</span>
+              <span v-if="coverage.expiry_date"> &middot; valid until {{ coverage.expiry_date }}</span>
+              <label class="apply-insurance">
+                <input type="checkbox" v-model="billForm.apply_insurance" data-test="apply-insurance" /> Bill the insurer
+              </label>
+            </template>
+            <template v-else-if="coverage.status !== 'none'">
+              <strong>Insurance will not be applied.</strong> {{ coverage.warning }} The patient pays the full bill.
+            </template>
+          </div>
+
           <div class="form-group">
             <label>Bill Items</label>
             <div class="bill-items">
@@ -140,6 +154,9 @@
                 </select>
                 <input v-model.number="item.quantity" type="number" min="1" placeholder="Qty" class="input-num" />
                 <input v-model.number="item.unit_price" type="number" min="0" step="0.01" placeholder="Unit Price" class="input-price" required />
+                <label v-if="insuranceApplies" class="item-covered" title="Untick if the insurer does not cover this item">
+                  <input type="checkbox" v-model="item.insurance_covered" /> Insured
+                </label>
                 <button class="btn-remove" @click="removeItem(index)" :disabled="billForm.items.length <= 1">&times;</button>
               </div>
             </div>
@@ -168,6 +185,16 @@
                 <span>Net Amount:</span>
                 <span>{{ formatCurrency(netAmount) }}</span>
               </div>
+              <template v-if="preview && preview.insurance_applied">
+                <div class="total-line" data-test="insurer-share">
+                  <span>Insurer pays ({{ preview.insurer.name }}):</span>
+                  <span>{{ formatCurrency(preview.insurer_share) }}</span>
+                </div>
+                <div class="total-line total-net" data-test="patient-share">
+                  <span>Patient pays:</span>
+                  <span>{{ formatCurrency(preview.patient_share) }}</span>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -205,7 +232,7 @@
 
 <script>
 import AppIcon from '../../components/AppIcon.vue'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import axios from 'axios'
 import { formatDate, formatCurrency, getStatusColor } from '../../utils/helpers'
 import { fetchPaymentMethods } from '../../utils/paymentMethods'
@@ -242,8 +269,9 @@ export default {
       patientFirst: '',
       patientLast: '',
       patientSearch: '',
-      items: [{ description: '', category: 'consultation', quantity: 1, unit_price: 0 }],
+      items: [{ description: '', category: 'consultation', quantity: 1, unit_price: 0, insurance_covered: true }],
       discount: 0,
+      apply_insurance: true,
       payment_method: 'cash',
       due_date: '',
       notes: ''
@@ -286,6 +314,67 @@ export default {
       }, 300)
     }
 
+    // Insurance: look up the patient's cover when they are chosen, then ask the
+    // server to work out the split as the bill changes. The server stays the
+    // authority; this is only so the desk sees the patient's share up front.
+    const coverage = ref(null)
+    const preview = ref(null)
+    let coverageRequest = 0
+    let previewRequest = 0
+    let previewTimer = null
+    const insuranceApplies = computed(() => coverage.value?.status === 'valid' && billForm.apply_insurance)
+
+    const loadCoverage = async (patientId) => {
+      const requestId = ++coverageRequest
+      coverage.value = null
+      preview.value = null
+      if (!patientId) return
+      try {
+        const { data } = await axios.get(`/api/billing/coverage/${patientId}`)
+        if (requestId === coverageRequest) coverage.value = data
+      } catch {
+        // Without cover details the bill is simply created as self-pay by the server's own check.
+        if (requestId === coverageRequest) coverage.value = null
+      }
+    }
+
+    const refreshPreview = () => {
+      clearTimeout(previewTimer)
+      if (!billForm.patient_id || coverage.value?.status !== 'valid') {
+        preview.value = null
+        return
+      }
+      previewTimer = setTimeout(async () => {
+        const requestId = ++previewRequest
+        try {
+          const { data } = await axios.post('/api/billing/preview', {
+            patient_id: billForm.patient_id,
+            apply_insurance: billForm.apply_insurance,
+            discount: finiteNonNegative(billForm.discount),
+            tax: taxAmount.value,
+            items: billForm.items.map(i => ({
+              description: i.description || 'Item',
+              category: i.category,
+              quantity: Number(i.quantity) || 0,
+              unit_price: Number(i.unit_price) || 0,
+              insurance_covered: i.insurance_covered !== false
+            }))
+          })
+          if (requestId === previewRequest) preview.value = data
+        } catch {
+          if (requestId === previewRequest) preview.value = null
+        }
+      }, 300)
+    }
+
+    watch(
+      () => [billForm.patient_id, billForm.apply_insurance, billForm.discount, coverage.value?.status,
+        billForm.items.map(i => [i.quantity, i.unit_price, i.category, i.insurance_covered].join('|')).join(';')],
+      refreshPreview
+    )
+    watch(() => billForm.patient_id, loadCoverage)
+    onBeforeUnmount(() => clearTimeout(previewTimer))
+
     const selectPatient = (p) => {
       billForm.patient_id = p.id
       billForm.patientFirst = p.first_name
@@ -303,7 +392,7 @@ export default {
     }
 
     const addItem = () => {
-      billForm.items.push({ description: '', category: 'consultation', quantity: 1, unit_price: 0 })
+      billForm.items.push({ description: '', category: 'consultation', quantity: 1, unit_price: 0, insurance_covered: true })
     }
 
     const removeItem = (index) => {
@@ -317,7 +406,8 @@ export default {
       billForm.patientFirst = ''
       billForm.patientLast = ''
       billForm.patientSearch = ''
-      billForm.items = [{ description: '', category: 'consultation', quantity: 1, unit_price: 0 }]
+      billForm.items = [{ description: '', category: 'consultation', quantity: 1, unit_price: 0, insurance_covered: true }]
+      billForm.apply_insurance = true
       billForm.discount = 0
       billForm.payment_method = 'cash'
       billForm.due_date = ''
@@ -359,8 +449,10 @@ export default {
             description: i.description,
             category: i.category,
             quantity: Number(i.quantity),
-            unit_price: Number(i.unit_price)
+            unit_price: Number(i.unit_price),
+            insurance_covered: i.insurance_covered !== false
           })),
+          apply_insurance: insuranceApplies.value,
           discount: discountValue,
           tax: taxAmount.value,
           payment_method: billForm.payment_method,
@@ -456,6 +548,9 @@ export default {
       showBillModal,
       submitting,
       billForm,
+      coverage,
+      preview,
+      insuranceApplies,
       patientResults,
       paymentMethods,
       subtotal,
@@ -913,4 +1008,10 @@ export default {
     width: 100%;
   }
 }
+
+.coverage-banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 0.9rem; background: var(--surface-alt, #f1f5f9); border: 1px solid var(--border, #d9e0e8); }
+.coverage-valid { background: #ecfdf3; border-color: #a6e9c3; }
+.coverage-unlinked, .coverage-inactive, .coverage-expired { background: #fffaeb; border-color: #fedf89; }
+.apply-insurance { margin-left: 12px; font-weight: 600; white-space: nowrap; }
+.item-covered { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; white-space: nowrap; }
 </style>

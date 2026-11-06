@@ -70,6 +70,8 @@ const validatePatient = [
   // shared helper so neither can accept something the other refuses.
   phoneField('phone'),
   phoneField('emergency_contact_phone'),
+  body('insurer_id').optional({ values: 'falsy' }).isInt({ min: 1 }).withMessage('Choose a valid insurer'),
+  body('insurance_expiry_date').optional({ values: 'falsy' }).isDate().withMessage('Insurance expiry must be a valid date'),
   handleValidation
 ];
 

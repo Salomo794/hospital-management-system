@@ -20,7 +20,7 @@ const {
   attachProviderReference,
   applyGatewayResult,
 } = require('../services/mobileMoneyPayments');
-const { recalculateBillPayment } = require('../utils/bills');
+const { patientBalance, patientBalanceById, recalculateBillPayment } = require('../utils/bills');
 const { zonedDate, zonedDateTime } = require('../config/time');
 const { recordAudit } = require('../utils/audit');
 
@@ -75,14 +75,13 @@ function payBillByMobileMoney(req, res, id) {
       [reference]
     );
     if (existing.length > 0) {
-      const [bills] = await pool.query('SELECT net_amount, paid_amount FROM bills WHERE id = ?', [id]);
-      const bill = bills[0] || { net_amount: 0, paid_amount: 0 };
+      const replayBalance = await patientBalanceById(pool, id).catch(() => ({ outstanding: 0 }));
       return res.json({
         success: true,
         replay: true,
         status: existing[0].status,
         amount: Number(existing[0].amount),
-        balance_remaining: Math.max(Number(bill.net_amount) - Number(bill.paid_amount), 0),
+        balance_remaining: Math.max(replayBalance.outstanding, 0),
         message: 'This request is already in progress.',
       });
     }
@@ -95,7 +94,8 @@ function payBillByMobileMoney(req, res, id) {
       if (billRows.length === 0) throw new ApiError(404, 'Bill not found');
       const bill = billRows[0];
       if (bill.payment_status === 'cancelled') throw new ApiError(409, 'Payments cannot be recorded for a cancelled bill');
-      const outstanding = Math.round((Number(bill.net_amount) - Number(bill.paid_amount) + Number.EPSILON) * 100) / 100;
+      // For an insured bill the patient is only ever asked for their own share.
+      const outstanding = (await patientBalance(connection, bill)).outstanding;
       if (outstanding <= 0) throw new ApiError(400, 'This bill has no outstanding balance');
       return createPendingPayment({
         connection,
@@ -150,7 +150,8 @@ function payBillByMobileMoney(req, res, id) {
           status: PENDING_PAYMENT_STATUS,
         },
       });
-      return recalculateBillPayment(connection, id);
+      await recalculateBillPayment(connection, id);
+      return patientBalanceById(connection, id);
     });
 
     res.status(202).json({
@@ -159,7 +160,7 @@ function payBillByMobileMoney(req, res, id) {
       payment_id: pending.paymentId,
       status: PENDING_PAYMENT_STATUS,
       amount: pending.amount,
-      balance_remaining: Math.max(Number(bill.net_amount) - Number(bill.paid_amount), 0),
+      balance_remaining: Math.max(bill.outstanding, 0),
       message: 'Approve the payment on your phone to complete it.',
     });
   })();
@@ -465,11 +466,20 @@ router.get('/prescriptions', authenticatePortal, asyncHandler(async (req, res) =
 router.get('/bills', authenticatePortal, asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT b.id, b.bill_number, b.total_amount, b.discount, b.tax, b.net_amount,
-            b.paid_amount, b.payment_status, b.payment_method, b.due_date, b.created_at
-     FROM bills b WHERE b.patient_id = ? ORDER BY b.created_at DESC LIMIT 30`,
+            b.paid_amount, b.payment_status, b.payment_method, b.due_date, b.created_at,
+            b.insurance_claim_amount, b.patient_payable_amount, b.insurer_id, i.name AS insurer_name
+     FROM bills b LEFT JOIN insurers i ON i.id = b.insurer_id
+     WHERE b.patient_id = ? ORDER BY b.created_at DESC LIMIT 30`,
     [req.patient.id]
   );
-  res.json({ bills: rows });
+  // What this patient still owes themselves: their own share less what they
+  // have paid. The insurer's share is not theirs to pay.
+  const bills = [];
+  for (const row of rows) {
+    const balance = await patientBalance(pool, row);
+    bills.push({ ...row, patient_balance: Math.max(balance.outstanding, 0) });
+  }
+  res.json({ bills });
 }));
 
 router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) => {
@@ -494,8 +504,7 @@ router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) 
 
   const payment = await withTransaction(pool, async connection => {
     const [existingPayment] = await connection.query(
-      `SELECT p.bill_id, p.patient_id, p.amount, p.payment_method,
-              b.net_amount, b.paid_amount
+      `SELECT p.bill_id, p.patient_id, p.amount, p.payment_method
        FROM payments p JOIN bills b ON b.id = p.bill_id
        WHERE p.transaction_reference = ?`,
       [referenceNumber]
@@ -514,7 +523,7 @@ router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) 
         success: true,
         replay: true,
         amount: Number(existing.amount),
-        balance_remaining: Math.max(Number(existing.net_amount) - Number(existing.paid_amount), 0),
+        balance_remaining: Math.max((await patientBalanceById(connection, id)).outstanding, 0),
       };
     }
 
@@ -525,7 +534,12 @@ router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) 
     if (billRows.length === 0) throw new ApiError(404, 'Bill not found');
     const bill = billRows[0];
     if (bill.payment_status === 'cancelled') throw new ApiError(409, 'Payments cannot be recorded for a cancelled bill');
-    const outstanding = Math.round((Number(bill.net_amount) - Number(bill.paid_amount) + Number.EPSILON) * 100) / 100;
+    const balance = await patientBalance(connection, bill);
+    // The insurer's share is settled through its claim, never by the patient.
+    if (balance.insured && paymentMethod === 'insurance') {
+      throw new ApiError(400, 'Insurance payments are recorded by the hospital when the insurer pays the claim');
+    }
+    const outstanding = balance.outstanding;
     if (outstanding <= 0) throw new ApiError(400, 'This bill has no outstanding balance');
     if (amount > outstanding) throw new ApiError(400, `Payment cannot exceed the outstanding balance of ${outstanding}`);
 
@@ -559,7 +573,7 @@ router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) 
       success: true,
       replay: false,
       amount,
-      balance_remaining: Math.max(Number(updatedBill.net_amount) - Number(updatedBill.paid_amount), 0),
+      balance_remaining: Math.max((await patientBalance(connection, updatedBill)).outstanding, 0),
     };
   });
 

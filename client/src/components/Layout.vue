@@ -469,6 +469,8 @@ const routeMeta = [
   { prefix: '/ward',         label: 'Wards & Beds',             section: 'Departments', key: 'page.wards', sectionKey: 'section.departments' },
   { prefix: '/laboratory',   label: 'Laboratory',               section: 'Departments', key: 'page.laboratory', sectionKey: 'section.departments' },
   { prefix: '/billing',      label: 'Billing & Payments',       section: 'Departments', key: 'page.billing', sectionKey: 'section.departments' },
+  { prefix: '/claims',       label: 'Insurance Claims',         section: 'Departments', key: 'page.claims', sectionKey: 'section.departments' },
+  { prefix: '/insurers',     label: 'Insurers',                 section: 'Administration', key: 'page.insurers', sectionKey: 'section.administration' },
   { prefix: '/reports',      label: 'Reports & Analytics',      section: 'Insights', key: 'page.reports', sectionKey: 'section.insights' },
   { prefix: '/ai-assistant', label: 'AI Assistant',             section: 'Insights', key: 'page.assistant', sectionKey: 'section.insights' },
   { prefix: '/users',        label: 'User Management',          section: 'Administration', key: 'page.users', sectionKey: 'section.administration' },
@@ -517,7 +519,8 @@ export default {
           { to: '/procurement', label: t('nav.procurement'), icon: icons.procurement, roles: ['admin', 'pharmacist'] },
           { to: '/ward', label: t('nav.wards'), icon: icons.ward, roles: ['admin', 'receptionist', 'doctor', 'nurse'] },
           { to: '/laboratory', label: t('nav.laboratory'), icon: icons.laboratory, roles: ['admin', 'doctor', 'nurse', 'lab_technician'] },
-          { to: '/billing', label: t('nav.billing'), icon: icons.billing, roles: ['admin', 'receptionist'] }
+          { to: '/billing', label: t('nav.billing'), icon: icons.billing, roles: ['admin', 'receptionist'] },
+          { to: '/claims', label: t('nav.claims'), icon: icons.billing, roles: ['admin', 'receptionist'] }
         ]},
         { title: t('section.insights'), items: [
           { to: '/reports', label: t('nav.reports'), icon: icons.reports, roles: ['admin', 'receptionist', 'doctor', 'nurse'] },
@@ -525,6 +528,7 @@ export default {
         ]},
         { title: t('section.admin'), items: [
           { to: '/users', label: t('nav.users'), icon: icons.users, exact: true, roles: ['admin'] },
+          { to: '/insurers', label: t('nav.insurers'), icon: icons.billing, roles: ['admin'] },
           { to: '/audit-log', label: t('nav.audit'), icon: icons.audit, roles: ['admin'] }
         ]}
       ]

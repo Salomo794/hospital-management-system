@@ -116,7 +116,7 @@
             <article v-for="bill in bills" :key="bill.id" class="bill-row">
               <div class="bill-summary">
                 <strong>{{ bill.bill_number }}</strong>
-                <span>Total {{ formatCurrency(bill.net_amount) }} · Paid {{ formatCurrency(bill.paid_amount) }}</span>
+                <span>Total {{ formatCurrency(bill.net_amount) }}<template v-if="Number(bill.insurance_claim_amount) > 0"> · {{ bill.insurer_name || 'Insurer' }} pays {{ formatCurrency(bill.insurance_claim_amount) }} · You pay {{ formatCurrency(bill.patient_payable_amount) }}</template> · Paid {{ formatCurrency(bill.paid_amount) }}</span>
               </div>
               <div v-if="canPayBill(bill)" class="payment-controls">
                 <input v-model.number="paymentAmounts[bill.id]" type="number" min="0.01" :max="outstanding(bill)" step="0.01" :disabled="isPayingBill(bill.id)" aria-label="Payment amount" />
@@ -311,7 +311,14 @@ export default {
       abortPortalRequests()
     }
 
-    const outstanding = bill => Math.max(Number(bill.net_amount || 0) - Number(bill.paid_amount || 0), 0)
+    // On an insured bill the patient only owes their own share; the insurer's
+    // share is settled between the hospital and the insurer.
+    const outstanding = bill => {
+      if (bill.patient_balance !== undefined && bill.patient_balance !== null) {
+        return Math.max(Number(bill.patient_balance) || 0, 0)
+      }
+      return Math.max(Number(bill.net_amount || 0) - Number(bill.paid_amount || 0), 0)
+    }
     const clearConfirmedPaymentKey = billId => {
       const refreshState = paymentRefreshState.get(billId)
       if (!refreshState) return

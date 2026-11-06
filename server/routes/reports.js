@@ -4,6 +4,8 @@ const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { WARDS: WARD_CAPACITY, wardCapacityOrDefault } = require('../config/wards');
 const { zonedDate, zonedDayRange, addDays } = require('../config/time');
+const { CLAIM_ROLES } = require('../config/insuranceRoles');
+const { OWED_SQL } = require('./claims');
 
 const CLINICAL_ROLES = ['admin', 'receptionist', 'doctor', 'nurse'];
 const BILLING_ROLES = ['admin', 'receptionist'];
@@ -124,6 +126,17 @@ router.get('/dashboard', authenticate, async (req, res) => {
       pendingBills = billRows;
     }
 
+    // Insurance claims awaiting money from an insurer, using the same
+    // definition of "owed" as the Claims screen and the "Insurers owe us" report.
+    let pendingClaims = null;
+    if (CLAIM_ROLES.includes(req.user.role)) {
+      const [[claimRow]] = await pool.query(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(${OWED_SQL}), 0) AS amount
+         FROM claims c WHERE c.status IN ('submitted','approved','partially_approved')`
+      );
+      pendingClaims = { count: Number(claimRow.count), amount: Number(claimRow.amount) };
+    }
+
     let lowStockMeds = [{ count: 0 }];
     if (canViewPharmacy) {
       const [rows] = await pool.query("SELECT COUNT(*) as count FROM medicines WHERE stock_quantity <= min_stock_level AND is_active = 1");
@@ -152,6 +165,8 @@ router.get('/dashboard', authenticate, async (req, res) => {
         monthlyRevenue: canViewRevenue ? monthlyRevenue[0].total : null,
         pendingBills: canViewRevenue ? pendingBills[0].count : null,
         pendingBillAmount: canViewRevenue ? pendingBills[0].amount : null,
+        pendingClaims: pendingClaims ? pendingClaims.count : null,
+        pendingClaimAmount: pendingClaims ? pendingClaims.amount : null,
         lowStockMedications: canViewPharmacy ? lowStockMeds[0].count : null,
         pendingLabOrders: canViewLab ? pendingLabOrders[0].count : null
       },

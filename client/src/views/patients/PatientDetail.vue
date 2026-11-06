@@ -42,7 +42,7 @@
               <div class="info-item"><label>Phone</label><span>{{ patient.phone || '-' }}</span></div>
               <div class="info-item"><label>Email</label><span>{{ patient.email || '-' }}</span></div>
               <div class="info-item full-width"><label>Address</label><span>{{ patient.address || '-' }}</span></div>
-              <div class="info-item"><label>Insurance</label><span>{{ patient.insurance_provider || 'None' }} {{ patient.insurance_number || '' }}</span></div>
+              <div class="info-item"><label>Insurance</label><span>{{ patient.insurance_provider || 'None' }} {{ patient.insurance_number || '' }}<template v-if="patient.insurance_expiry_date"> (until {{ formatDate(patient.insurance_expiry_date) }})</template></span></div>
             </div>
           </div>
         </div>
@@ -168,8 +168,7 @@
             <label class="full">Address<input v-model.trim="editForm.address" /></label>
             <label>Emergency contact<input v-model.trim="editForm.emergency_contact_name" /></label>
             <label>Emergency phone<input v-model.trim="editForm.emergency_contact_phone" type="tel" inputmode="numeric" pattern="[0-9]*" :maxlength="PHONE_MAX_DIGITS" placeholder="Digits only" /></label>
-            <label>Insurance provider<input v-model.trim="editForm.insurance_provider" /></label>
-            <label>Insurance number<input v-model.trim="editForm.insurance_number" /></label>
+            <div class="full"><InsuranceFields :form="editForm" id-prefix="edit-patient" /></div>
             <label class="full">Allergies<textarea v-model="editForm.allergies" rows="2" /></label>
             <label class="full">Chronic conditions<textarea v-model="editForm.chronic_conditions" rows="2" /></label>
           </div>
@@ -192,15 +191,17 @@ import { useToast } from '../../store/toast'
 import { useAuthStore } from '../../store/auth'
 import { formatDate, formatTime, formatCurrency, getStatusColor } from '../../utils/helpers'
 import { PHONE_MAX_DIGITS } from '../../utils/phone'
+import InsuranceFields from '../../components/InsuranceFields.vue'
+import { withInsurancePayload } from '../../utils/insurance'
 
 const emptyEditForm = () => ({
   first_name: '', last_name: '', date_of_birth: '', gender: 'other', blood_type: '',
   phone: '', email: '', address: '', emergency_contact_name: '', emergency_contact_phone: '',
-  insurance_provider: '', insurance_number: '', allergies: '', chronic_conditions: ''
+  insurance_provider: '', insurance_number: '', insurer_id: '', insurance_policy_holder: '', insurance_expiry_date: '', allergies: '', chronic_conditions: ''
 })
 
 export default {
-  components: { AppIcon },
+  components: { AppIcon, InsuranceFields },
   name: 'PatientDetail',
   setup() {
     const route = useRoute()
@@ -296,6 +297,9 @@ export default {
         emergency_contact_phone: patient.value.emergency_contact_phone || '',
         insurance_provider: patient.value.insurance_provider || '',
         insurance_number: patient.value.insurance_number || '',
+        insurer_id: patient.value.insurer_id || '',
+        insurance_policy_holder: patient.value.insurance_policy_holder || '',
+        insurance_expiry_date: patient.value.insurance_expiry_date ? String(patient.value.insurance_expiry_date).slice(0, 10) : '',
         allergies: patient.value.allergies || '', chronic_conditions: patient.value.chronic_conditions || ''
       }
       showEditModal.value = true
@@ -314,7 +318,7 @@ export default {
       )
       saving.value = true
       try {
-        const { data } = await axios.put(`/api/patients/${patientId}`, editForm.value)
+        const { data } = await axios.put(`/api/patients/${patientId}`, withInsurancePayload(editForm.value))
         if (!isCurrentRequest()) return
         patient.value = data
         showEditModal.value = false

@@ -58,7 +58,20 @@ test('schema setup creates MySQL tables with the payment constraints', async () 
     `SELECT COUNT(*) AS count FROM information_schema.tables
      WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine = 'InnoDB'`
   );
-  assert.equal(Number(tables[0].count), 27);
+  assert.equal(Number(tables[0].count), 30);
+
+  // Insurance: the three new tables exist, and a claim is limited to one per
+  // bill and to the known statuses, so a bill can never be claimed twice.
+  const [insuranceTables] = await pool.query(
+    `SELECT table_name AS name FROM information_schema.tables
+     WHERE table_schema = DATABASE() AND table_name IN ('insurers','claims','claim_events')`
+  );
+  assert.deepEqual(insuranceTables.map(row => row.name).sort(), ['claim_events', 'claims', 'insurers']);
+  const [claimBillIndex] = await pool.query(
+    `SELECT NON_UNIQUE AS non_unique FROM information_schema.statistics
+     WHERE table_schema = DATABASE() AND table_name = 'claims' AND column_name = 'bill_id'`
+  );
+  assert.ok(claimBillIndex.some(row => Number(row.non_unique) === 0));
 
   const [amountColumns] = await pool.query(
     `SELECT DATA_TYPE AS data_type FROM information_schema.columns

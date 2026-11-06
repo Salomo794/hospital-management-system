@@ -12,6 +12,7 @@ A full-stack Hospital Management System with a Vue 3 client and a Node.js/Expres
 - Pharmacy inventory, partial dispensing, expiry/low-stock alerts, and interaction screening
 - Procurement: suppliers, purchase orders with draft/submit/approve/receive workflow, partial deliveries, and reorder suggestions priced from cost price
 - Billing, validated partial payments, summaries, and financial reports
+- Medical insurance: insurers, insurer/patient bill split, claims lifecycle, and an insurer ageing report (see [docs/insurance.md](docs/insurance.md))
 - Admission and bed management with occupancy protection
 - Notifications, operational dashboards, smart forecasts, and an assistant with role-checked hospital lookups plus optional general AI
 - Patient portal and kiosk APIs, including appointment, result, prescription, bill, and check-in access (kiosk check-in requires the patient's portal PIN or a signed-in portal session)
@@ -236,6 +237,7 @@ All endpoints are under `/api`:
 - `/emr`, `/prescriptions`
 - `/pharmacy`, `/procurement`, `/laboratory`
 - `/billing` (including `GET /billing/export.csv`, which accepts the same `status`, `patient_id`, `from_date` and `to_date` filters as the list, is capped at 10,000 rows, and is audited), `/reports`, `/audit`
+- `/insurers` (admin-managed list, readable by clinical staff), `/claims` (admin and receptionist: list, summary, ageing report, CSV export, status changes); `/billing/coverage/:patientId` and `/billing/preview` support the bill form
 - `/notifications`, `/admissions`
 - `/audit` for the admin-only activity trail
 - `/ai`, `/smart`
