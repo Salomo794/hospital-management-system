@@ -14,6 +14,7 @@ const { CLAIM_ROLES } = require('../config/insuranceRoles');
 const { readPatientData, readPatientDataInBulk, writePatientData } = require('../middleware/rateLimit');
 const { zonedDate } = require('../config/time');
 const { toCsv } = require('../utils/csv');
+const { claimsBatchPdf } = require('../utils/pdf');
 
 // What the insurer still owes the hospital on a claim, in SQL, so the list, the
 // report and the dashboard all use one definition:
@@ -179,6 +180,19 @@ router.get('/export', authenticate, authorize(...CLAIM_ROLES), readPatientDataIn
     { key: 'external_reference', label: 'Insurer reference' },
   ];
   const slug = String(insurer[0].code || insurer[0].name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  // CSV (default) or PDF depending on ?format=
+  if (req.query.format === 'pdf') {
+    const buf = await claimsBatchPdf({
+      insurerName: insurer[0].name,
+      status: query.status,
+      date: zonedDate(),
+      rows,
+    });
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `attachment; filename="claims-${slug}-${query.status}-${zonedDate()}.pdf"`);
+    res.set('Cache-Control', 'no-store');
+    return res.send(buf);
+  }
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="claims-${slug}-${query.status}-${zonedDate()}.csv"`);
   res.set('Cache-Control', 'no-store');
