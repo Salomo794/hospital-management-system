@@ -58,7 +58,7 @@ Important optional settings:
 | `DATABASE_URL` | none | Required MySQL connection string, for example `mysql://user:pass@host:3306/hospital` |
 | `TEST_DATABASE_URL` | none | Optional dedicated MySQL database for isolated test runs |
 | `APP_TIMEZONE` | `Africa/Kigali` | IANA zone the hospital operates in; see [Timezones](#timezones) |
-| `ALLOW_SIMULATED_PAYMENTS` | `false` | Enables demo portal payments only when `NODE_ENV` is `development` or `test` |
+| `ALLOW_SIMULATED_PAYMENTS` | `false` | Deprecated for production; patient payments are recorded at the cashier only |
 | `AI_PROVIDER_ENABLED` | `false` | Explicit opt-in before general messages are sent to the configured AI provider |
 | `AI_BASE_URL` | `https://api.openai.com/v1` | AI provider base URL; the assistant calls `<base>/chat/completions` |
 | `AI_API_KEY` | none | API key for the AI provider; the OpenAI key starts with `sk-` |
@@ -254,46 +254,13 @@ The configured methods are cash, card, credit card, mobile wallet, mobile money,
 
 The payment-method and status `CHECK` constraints are created from the shared configuration when the schema is initialized. MySQL does not alter an existing table's checks through `CREATE TABLE IF NOT EXISTS`; changing these values on an already initialized database requires a schema migration.
 
-### Mobile money (MTN MoMo, Airtel Money)
+### Payments at the cashier
 
-Mobile money comes in two forms, and only the second one needs an external provider.
+Online and provider-driven mobile-money collection are intentionally out of scope for production patient billing. This project keeps the cashier workflow: staff record payments by method (cash, card, mobile money, bank transfer, insurance, other) with a transaction reference, partial payment, refunds, receipts, payment history, audit logging, and insurer claim settlements. Historical rows remain readable even when they were recorded before the current policy was applied.
 
-**Assisted — available immediately, nothing to configure.** The patient transfers to the hospital's own mobile money number and reception records the payment against the bill, entering the confirmation code from the patient's phone. This is the ordinary way a hospital takes MoMo, and it works with no payment provider, no API keys, and no internet connection. It is recorded through the normal payment endpoint with `payment_method: "mobile_money"`, and the **confirmation code is mandatory** because it is the only evidence the money moved; without it a reception mistake would be indistinguishable from a patient who never paid. The entry settles the bill on the spot and is audited under `billing.mobile_money.assisted`, naming the member of staff who entered it so a disputed payment stays traceable.
+The patient portal therefore does not offer self-service online payment. Patients are shown the outstanding amount and told to pay in person at the cashier, where the record is entered by a staff member under the normal billing workflow.
 
-**Automated — needs a provider.** The prompt is pushed to the patient's phone and the provider confirms it, so the hospital never has to take the patient's word for it. This is what the rest of this section describes, and it is switched off until a provider is configured.
-
-Mobile money is the one method that is not collected in hand. The patient receives a prompt on their own handset and approves it with their PIN, so the hospital cannot know the outcome at the moment the request is sent. The design follows from that one fact: **a request does not settle a bill.**
-
-Every payment row therefore carries a settlement `status` of `pending`, `completed`, `failed`, or `cancelled`, and only `completed` rows count towards a bill. `recalculateBillPayment` filters on it, so a charge the patient has not approved yet can never mark a bill paid — a patient cannot walk out with services the hospital has not been paid for. Money recorded before this column existed was taken in hand and migrates to `completed`, so historical bills stay settled.
-
-The flow is:
-
-1. `POST /api/billing/:id/mobile-money` (staff) or `POST /api/portal/bills/:id/pay` with `payment_method: "mobile_money"` (patient) writes a `pending` row and returns **202**. The charge is always the full outstanding balance; a partial figure is rejected rather than silently ignored.
-2. Paystack sends the prompt. A provider outage fails the pending row rather than deleting it, so the attempt stays auditable and the customer can be asked to retry.
-3. Paystack calls `POST /api/billing/mobile-money/webhook`, which settles the row and recalculates the bill. The body is authenticated with an HMAC over the raw request bytes, so the global JSON parser captures the raw body for that one path.
-4. If a webhook never arrives, staff can force a re-check against the provider with `GET /api/billing/mobile-money/payments/:paymentId?sync=1`.
-
-Redelivered webhooks are harmless: a charge that has already reached a terminal state is acknowledged and ignored, and the record number doubles as the provider reference under a unique index, so a duplicated request collides at the database rather than opening a second charge. A bill with a request already in flight refuses another one for the same reason.
-
-Configuration lives in `server/config/mobileMoney.js` and is documented in `server/.env.example`. The rail stays off until `MOBILE_MONEY_ENABLED=true` and a provider secret is present, and it is advertised to the client through `GET /api/billing/mobile-money/config` so the UI only offers a method that actually works. The `mock` provider exercises the full lifecycle without an account and is **refused when `NODE_ENV=production`** — a simulated charge that marks a real bill paid is a revenue hole.
-
-**Provider and market coverage matter.** Paystack sells the mobile money channel only in **Ghana, Kenya and Côte d'Ivoire**. It is licensed in Rwanda and settles in RWF, but does not offer mobile money there, so MTN MoMo and Airtel Money cannot be charged through it. The networks offered are therefore resolved from the market — inferred from `PAYSTACK_CURRENCY`, or set explicitly with `PAYSTACK_MARKET` — rather than hardcoded, and a market with no mobile money coverage leaves the rail switched off with a reason the operator can read instead of failing on the first real charge. A Rwandan deployment that wants automated collection needs a provider that supports MTN Rwanda and Airtel Rwanda; **Flutterwave** does, with published API documentation, a sandbox that auto-approves test charges, and pricing of 3.5% per mobile money transaction. Assisted collection needs none of this.
-
-**Rwandan networks are known, and separable from what Paystack can charge.** `PAYSTACK_MARKET_NETWORKS.rwanda` carries the real Rwandan networks — MTN MoMo and Airtel Money — while `PAYSTACK_CHARGEABLE_MARKETS` lists the markets this provider actually takes. Keeping those two lists apart is what stops a Rwandan build from showing a patient a mobile money button that would fail at the point of payment.
-
-So a Rwandan market is **off by default**, with a reason that names the country, the networks, and the way out. To exercise MTN MoMo and Airtel Money locally without a Rwandan provider account, set `PAYSTACK_ALLOW_UNSUPPORTED_MARKET=true`: outside production it offers that market's networks, and in production it is refused, the same guard the mock provider uses. It changes what is *offered*, not what Paystack *accepts* — a real charge in an unsupported market still fails, which is exactly why the override cannot ship.
-
-**Adding a provider for Rwanda: Mukuru.** Mukuru publishes no public developer API, OpenAPI specification or SDK — the documentation and sandbox access are supplied to a customer by their account manager during onboarding. No adapter is built for it, and `MOBILE_MONEY_PROVIDER=mukuru` is reported as unsupported rather than silently ignored. Writing one against a guessed endpoint contract would produce an integration that compiles, passes every check, and cannot take a patient's money, so the contract is required first. The pieces a provider adapter needs, matching the three operations every adapter implements here, are:
-
-| Operation | What to ask Mukuru for |
-| --- | --- |
-| `initializeCharge(details)` | The collections endpoint that raises a prompt on a handset, its auth header, and the request and response field names |
-| `verifyCharge(reference)` | The status endpoint, and which statuses mean collected, pending, and failed |
-| `verifyWebhook(raw, signature)` | The callback payload, the signing algorithm, and the header or field the signature arrives in |
-
-Also required: the sandbox base URL, the credential pair (plus an app id if one is issued), the country code, and the network codes for Rwanda — which are `mtn` and `atl` in this codebase, matching the two Rwandan networks already defined. Credentials belong in `server/.env`, which is gitignored; `server/.env.example` reserves the variable names.
-
-Provider access is behind a small adapter in `server/services/mobileMoney.js` (`initializeCharge`, `verifyCharge`, `verifyWebhook`), so adding another aggregator is a new adapter rather than a change to the billing routes.
+HMS-004 is closed as out of scope: patient payments are recorded at the cashier, not collected over the web.
 
 ### Language and currency
 

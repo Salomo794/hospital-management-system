@@ -197,7 +197,7 @@ async function createBackup(options = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (options.label && options.label.length > 200) throw new Error('label must be 200 characters or fewer.');
 
-  const connection = await pool.mysqlPool.getConnection();
+  const connection = await pool.getConnection();
   let temporaryDirectory;
   let output;
   let outputFinished;
@@ -258,13 +258,13 @@ async function createBackup(options = {}) {
       if (columns.length === 0) throw new Error(`Table "${table}" has no exportable columns.`);
       const selectedColumns = columns.map(column => quoteIdentifier(column.column_name));
       const insertHeader = `INSERT INTO ${quotedTable} (${selectedColumns.join(', ')}) VALUES `;
-      const stream = connection.connection.query(
+      const [rows] = await connection.query(
         `SELECT ${selectedColumns.join(', ')} FROM ${quotedTable}`
-      ).stream({ objectMode: true, highWaterMark: 100 });
+      );
       let batch = [];
       let count = 0;
 
-      for await (const row of stream) {
+      for (const row of rows) {
         batch.push(`(${columns.map(column => sqlValue(row[column.column_name], column)).join(', ')})`);
         count += 1;
         if (batch.length === 100) {

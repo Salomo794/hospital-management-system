@@ -118,45 +118,12 @@
                 <strong>{{ bill.bill_number }}</strong>
                 <span>{{ t('insurance.netAmount') }} {{ formatCurrency(bill.net_amount) }}<template v-if="Number(bill.insurance_claim_amount) > 0"> · {{ t('insurance.insurerLabel', { name: bill.insurer_name || t('insurance.insurer') }) }} {{ formatCurrency(bill.insurance_claim_amount) }} · {{ t('insurance.patientPays') }} {{ formatCurrency(bill.patient_payable_amount) }}</template> · Paid {{ formatCurrency(bill.paid_amount) }}</span>
               </div>
-              <div v-if="canPayBill(bill)" class="payment-controls">
-                <input v-model.number="paymentAmounts[bill.id]" type="number" min="0.01" :max="outstanding(bill)" step="0.01" :disabled="isPayingBill(bill.id)" aria-label="Payment amount" />
-                <!-- Mobile money is offered alongside the card rail, and only
-                     when the hospital actually has a provider configured. -->
-                <select
-                  v-if="paymentMethodOptions.length > 1"
-                  v-model="paymentMethods[bill.id]"
-                  :disabled="isPayingBill(bill.id)"
-                  aria-label="Payment method"
-                >
-                  <option v-for="option in paymentMethodOptions" :key="option.value" :value="option.value">
-                    {{ option.label }}
-                  </option>
-                </select>
-                <template v-if="paymentMethods[bill.id] === 'mobile_money'">
-                  <input
-                    v-model.trim="mobileMoneyPhones[bill.id]"
-                    type="tel"
-                    placeholder="Mobile money number"
-                    :disabled="isPayingBill(bill.id)"
-                    aria-label="Mobile money number"
-                  />
-                  <select
-                    v-model="mobileMoneyNetworks[bill.id]"
-                    :disabled="isPayingBill(bill.id)"
-                    aria-label="Mobile money network"
-                  >
-                    <option value="" disabled>Network</option>
-                    <option v-for="network in mobileMoneyConfig.networks" :key="network.value" :value="network.value">
-                      {{ network.label }}
-                    </option>
-                  </select>
-                </template>
-                <button class="btn btn-primary btn-sm" :disabled="isPayingBill(bill.id)" @click="payBill(bill)">
-                  {{ isPayingBill(bill.id) ? 'Paying…' : (paymentMethods[bill.id] === 'mobile_money' ? 'Send Request' : 'Pay') }}
-                </button>
+              <div v-if="canPayBill(bill)" class="cashier-payment-note">
+                <strong>Pay at the cashier</strong>
+                <span>Amount due: {{ formatCurrency(outstanding(bill)) }}</span>
               </div>
               <span v-else-if="isBillCancelled(bill)" class="badge badge-gray">Cancelled</span>
-              <span v-else-if="!canPayAnything && outstanding(bill) > 0" class="badge badge-gray">Payment unavailable</span>
+              <span v-else-if="outstanding(bill) > 0" class="badge badge-gray">Pay at the cashier</span>
               <span v-else class="badge badge-success">Paid</span>
               <div
                 v-if="paymentMessages[bill.id]"
@@ -169,7 +136,7 @@
             </article>
           </div>
           <p v-else class="empty-copy">No bills are available.</p>
-          <p v-if="!canPayAnything" class="payment-disabled-note">Online payments are currently unavailable. Please contact reception.</p>
+          <p class="payment-disabled-note">Patient payments are recorded at the cashier. Please pay in person at reception.</p>
         </section>
       </template>
 
@@ -227,7 +194,7 @@ export default {
     const loggingIn = ref(false)
     const checkingIn = ref(false)
     const error = ref('')
-    const paymentsEnabled = ref(true)
+    const paymentsEnabled = ref(false)
     const checkinResult = ref(null)
     const checkin = ref(null)
     const aheadInQueue = ref(0)
@@ -280,7 +247,7 @@ export default {
       clearObject(paymentMessageTypes)
       paymentRequestIds.clear()
       paymentRefreshState.clear()
-      paymentsEnabled.value = true
+      paymentsEnabled.value = false
       error.value = ''
     }
 
@@ -333,17 +300,11 @@ export default {
       }
     }
     const isBillCancelled = bill => String(bill.payment_status || '').toLowerCase() === 'cancelled'
-    // Either rail can be available on its own: the card rail is a dev/test
-    // stand-in, while mobile money needs a real provider. A bill is payable if
-    // at least one of them is switched on.
-    const canPayAnything = computed(() => paymentsEnabled.value || mobileMoneyConfig.value.enabled)
-    const paymentMethodOptions = computed(() => {
-      const options = []
-      if (paymentsEnabled.value) options.push({ value: 'card', label: 'Card' })
-      if (mobileMoneyConfig.value.enabled) options.push({ value: 'mobile_money', label: 'Mobile Money' })
-      return options
-    })
-    const canPayBill = bill => canPayAnything.value && !isBillCancelled(bill) && outstanding(bill) > 0
+    // Portal self-service collection is intentionally off. Patients settle their
+    // balance in person at the cashier and the portal only shows the due amount.
+    const canPayAnything = computed(() => false)
+    const paymentMethodOptions = computed(() => [])
+    const canPayBill = bill => !isBillCancelled(bill) && outstanding(bill) > 0
     const isPayingBill = billId => !!paymentPending[billId]
     const setPaymentMessage = (billId, message, type = 'success') => {
       paymentMessages[billId] = message
@@ -706,6 +667,11 @@ export default {
 .auth-card, .kiosk-card { width: min(100%, 520px); justify-self: center; }
 h1, h2, p { margin-top: 0; }
 form, .payment-controls { display: grid; gap: 14px; }
+.cashier-payment-note {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+  border: 1px solid var(--gray-300); border-radius: 10px; background: var(--gray-100);
+}
+.cashier-payment-note strong { font-size: 14px; }
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 input, select { width: 100%; padding: 10px 12px; border: 1px solid var(--gray-300); border-radius: 8px; font: inherit; background: var(--surface-elevated); color: var(--gray-800); }
 /* PIN reveal, styled to match the sign-in and reset screens. */

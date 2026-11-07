@@ -4,7 +4,10 @@ loadEnvironment();
 const fs = require('fs');
 const mysql = require('mysql2/promise');
 const isTestEnvironment = process.env.NODE_ENV === 'test';
-if (isTestEnvironment) require('./testDatabase');
+
+if (isTestEnvironment) {
+  require('./testDatabase');
+}
 
 function toMysqlDateTime(value) {
   if (value instanceof Date) {
@@ -88,7 +91,48 @@ function mysqlDatabaseOptions(connectionUrl) {
 const configuredDatabaseUrl = String(
   isTestEnvironment ? process.env.TEST_DATABASE_URL : process.env.DATABASE_URL || ''
 ).trim();
-const mysqlPool = mysql.createPool(mysqlDatabaseOptions(configuredDatabaseUrl));
+let mysqlPool;
+let mysqlPoolPromise;
+
+async function ensureDatabaseExists(connectionUrl) {
+  const options = mysqlDatabaseOptions(connectionUrl);
+  const database = options.database;
+  if (!database || (!isTestEnvironment && !/^hms_test(?:_[a-z0-9_]+)?$/i.test(database))) {
+    return;
+  }
+
+  const managementConnection = await mysql.createConnection({
+    host: options.host,
+    port: options.port,
+    user: options.user,
+    password: options.password,
+    connectTimeout: options.connectTimeout,
+    timezone: options.timezone,
+  });
+
+  try {
+    await managementConnection.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
+  } finally {
+    await managementConnection.end();
+  }
+}
+
+async function ensureMysqlPool() {
+  if (mysqlPool) return mysqlPool;
+  if (!mysqlPoolPromise) {
+    mysqlPoolPromise = (async () => {
+      try {
+        await ensureDatabaseExists(configuredDatabaseUrl);
+        mysqlPool = mysql.createPool(mysqlDatabaseOptions(configuredDatabaseUrl));
+        return mysqlPool;
+      } catch (error) {
+        mysqlPoolPromise = null;
+        throw error;
+      }
+    })();
+  }
+  return mysqlPoolPromise;
+}
 
 async function setUtcTimezone(connection) {
   await connection.query("SET time_zone = '+00:00'");
@@ -96,6 +140,7 @@ async function setUtcTimezone(connection) {
 
 function wrapConnection(connection) {
   return {
+    connection,
     query(sql, params = []) {
       return connection.query(sql, normalizeParams(params));
     },
@@ -119,7 +164,8 @@ function wrapConnection(connection) {
 
 const pool = {
   async query(sql, params = []) {
-    const connection = await mysqlPool.getConnection();
+    const activePool = await ensureMysqlPool();
+    const connection = await activePool.getConnection();
     try {
       await setUtcTimezone(connection);
       return await connection.query(sql, normalizeParams(params));
@@ -129,7 +175,8 @@ const pool = {
   },
 
   async getConnection() {
-    const connection = await mysqlPool.getConnection();
+    const activePool = await ensureMysqlPool();
+    const connection = await activePool.getConnection();
     try {
       await setUtcTimezone(connection);
       return wrapConnection(connection);
@@ -140,7 +187,8 @@ const pool = {
   },
 
   async runTransaction(callback) {
-    const connection = await mysqlPool.getConnection();
+    const activePool = await ensureMysqlPool();
+    const connection = await activePool.getConnection();
     let destroyed = false;
     try {
       await setUtcTimezone(connection);
@@ -177,14 +225,19 @@ const pool = {
     return true;
   },
 
-  close() {
-    return mysqlPool.end();
+  async close() {
+    if (!mysqlPool) return;
+    await mysqlPool.end();
+    mysqlPool = null;
+    mysqlPoolPromise = null;
   },
 };
 
 module.exports = Object.assign(pool, {
   useMySQL: true,
-  mysqlPool,
+  get mysqlPool() {
+    return mysqlPool || null;
+  },
   databaseOptions: mysqlDatabaseOptions,
   normalizeParams,
 });
