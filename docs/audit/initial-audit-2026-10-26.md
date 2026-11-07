@@ -75,3 +75,20 @@ Both tracked project trees now use MySQL only; SQLite runtime code and the `bett
 - HMS-003 is now framed correctly for MySQL: the live database is not encrypted by the application, so at-rest encryption must be provided and verified on the MySQL host (managed-service storage encryption, InnoDB tablespace encryption, or an encrypted volume). This remains open until verified in the real deployment.
 - Added a CSV export of bills (`GET /api/billing/export.csv`) behind the billing roles, the bulk-read limiter and the audit log, with spreadsheet-formula neutralisation.
 - Still open and not something code alone can close: an approved Rwanda mobile-money provider and its credentials (HMS-004), a licensed drug-interaction dataset, real TLS at the deployment boundary (HMS-007), and a tested backup restore.
+
+## Follow-up — 2026-11-07
+
+`feature/insurance-support` was fast-forward merged into `main` and pushed (`ceaf880`). It adds insurers, split
+billing, the claims lifecycle with installments and shortfall resolution, CSV/PDF claim batch export and the
+"insurers owe us" ageing report. Before pushing, the merged tree was verified against MySQL 8.0 on Node 24:
+server suite 219/219 passing, client suite 294/294 passing, and the production build succeeds. A live API run
+also walked a bill from insurance split through claim submission, partial approval, installments, shortfall
+write-off and batch export without finding a defect.
+
+A parallel, unmerged insurance module exists only on a local branch that was not part of this merge: commit
+`0cb108d` on the local `main` adds `/api/insurance` with `insurance_providers`, `insurance_policies` and
+`insurance_claims`, duplicating the merged `/api/insurers` and `/api/claims` system. It is not on `origin` and
+must not be merged without deciding which implementation is authoritative.
+
+The open findings are unchanged: HMS-003 (database at rest), HMS-004 (Rwanda payment provider), HMS-007 (TLS at
+the deployment boundary) and a tested backup restore.
