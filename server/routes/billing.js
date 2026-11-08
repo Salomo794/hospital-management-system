@@ -9,23 +9,10 @@ const { randomUUID, generateRecordNumber } = require('../utils/ids');
 const {
   PAYMENT_METHODS,
   isPaymentMethod,
-  PENDING_PAYMENT_STATUS,
+  isLegacyPaymentMethod,
+  paymentMethodLabel,
   COMPLETED_PAYMENT_STATUS,
-  MOBILE_MONEY_METHOD,
 } = require('../config/paymentMethods');
-const { isMobileMoneyEnabled, publicConfig: mobileMoneyPublicConfig, paystackSettings } = require('../config/mobileMoney');
-const {
-  getAdapter: getMobileMoneyAdapter,
-  interpretGatewayStatus,
-} = require('../services/mobileMoney');
-const {
-  validateRequest: validateMobileMoneyRequest,
-  createPendingPayment,
-  requestChargeFromProvider,
-  attachProviderReference,
-  applyGatewayResult,
-  cancelPendingPayment,
-} = require('../services/mobileMoneyPayments');
 const { recordAudit, pick } = require('../utils/audit');
 const { money, patientBalance, patientBalanceById, recalculateBillPayment } = require('../utils/bills');
 const { computeInsuranceSplit, coverageStatus } = require('../utils/insurance');
@@ -109,15 +96,6 @@ async function planInsurance(connection, { patientId, applyInsurance, figures })
     copayFixed: insurer.copay_fixed,
   });
   return { insurer, coverage, ...split };
-}
-
-// Rejects the request outright when no provider is configured, so the UI and
-// the API agree on availability instead of the form failing at submit time.
-function requireMobileMoney() {
-  if (!isMobileMoneyEnabled()) {
-    throw new ApiError(503, 'Mobile money payments are not enabled on this server');
-  }
-  return getMobileMoneyAdapter();
 }
 
 router.get('/', authenticate, authorize(...BILLING_ROLES), readPatientDataInBulk, asyncHandler(async (req, res) => {
@@ -226,184 +204,6 @@ router.post('/preview', authenticate, authorize(...BILLING_ROLES), readPatientDa
     insurance_applied: plan.insurerShare > 0,
     insurer_share: plan.insurerShare,
     patient_share: plan.patientShare,
-  });
-}));
-
-// Whether the mobile money form should be offered, and with which networks.
-// Safe to expose to staff: it carries no secret, only the provider name.
-router.get('/mobile-money/config', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  res.json(mobileMoneyPublicConfig());
-}));
-
-// The provider's settlement callback. Authenticated by an HMAC signature over
-// the raw body rather than by a session, because the caller is Paystack's
-// servers, not a logged-in user. Declared before '/:id' for the same reason as
-// '/payment-methods'.
-router.post('/mobile-money/webhook', asyncHandler(async (req, res) => {
-  const adapter = requireMobileMoney();
-  const rawBody = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.from('');
-  if (rawBody.length === 0) throw new ApiError(400, 'Webhook body is empty');
-  if (!adapter.verifyWebhook(rawBody, req.get('x-paystack-signature') || req.get('x-mock-signature'))) {
-    throw new ApiError(401, 'Invalid mobile money webhook signature');
-  }
-
-  // The signature proves the message is genuine but says nothing about whether
-  // we understand it, so a replayed or unrecognised event is recorded and
-  // acknowledged rather than retried forever.
-  const event = String(req.body?.event || '');
-  const data = req.body?.data || {};
-  const reference = data.reference ? String(data.reference) : null;
-  if (!reference) {
-    res.json({ received: true, handled: false, reason: 'no reference' });
-    return;
-  }
-
-  const [rows] = await pool.query('SELECT id, status FROM payments WHERE transaction_reference = ?', [reference]);
-  if (rows.length === 0) {
-    res.json({ received: true, handled: false, reason: 'unknown reference' });
-    return;
-  }
-  const payment = rows[0];
-
-  // A replayed delivery for a charge that has already settled changes nothing.
-  if (payment.status !== PENDING_PAYMENT_STATUS) {
-    res.json({ received: true, handled: true, replay: true, status: payment.status });
-    return;
-  }
-
-  const result = interpretGatewayStatus(data, reference);
-  const outcome = await withTransaction(pool, async connection => applyGatewayResult({
-    connection, req, paymentId: payment.id, result,
-  }));
-  res.json({ received: true, handled: true, status: outcome.payment.status });
-}));
-
-// Current state of a mobile money charge. `?sync=1` asks the provider directly,
-// which is what the UI does when a patient says they have approved the prompt
-// but nothing has arrived yet.
-router.get('/mobile-money/payments/:paymentId', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  const adapter = requireMobileMoney();
-  const paymentId = parseInteger(req.params.paymentId, 'paymentId', { min: 1 });
-  const [rows] = await pool.query(
-    `SELECT p.*, b.payment_status as bill_status, b.net_amount, b.paid_amount as bill_paid_amount
-     FROM payments p JOIN bills b ON b.id = p.bill_id WHERE p.id = ?`,
-    [paymentId]
-  );
-  if (rows.length === 0) throw new ApiError(404, 'Payment not found');
-  const payment = rows[0];
-  if (payment.payment_method !== 'mobile_money') throw new ApiError(400, 'Not a mobile money payment');
-
-  if (req.query.sync !== undefined && payment.status === PENDING_PAYMENT_STATUS) {
-    const result = await adapter.verifyCharge(payment.transaction_reference);
-    const outcome = await withTransaction(pool, async connection => applyGatewayResult({
-      connection, req, paymentId, result,
-    }));
-    res.json({ payment: outcome.payment, bill: outcome.bill, synced: true });
-    return;
-  }
-  res.json({ payment, synced: false });
-}));
-
-router.post('/mobile-money/payments/:paymentId/cancel', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  requireMobileMoney();
-  const paymentId = parseInteger(req.params.paymentId, 'paymentId', { min: 1 });
-  const outcome = await withTransaction(pool, async connection => cancelPendingPayment({
-    connection, req, paymentId,
-  }));
-  res.json({ payment: outcome.payment, bill: outcome.bill });
-}));
-
-// Sends the approval prompt. The amount is always the full outstanding balance
-// and the customer approves it on their own handset, so this returns before the
-// money has moved and leaves a 'pending' row behind for the webhook to settle.
-router.post('/:id/mobile-money', authenticate, authorize(...BILLING_ROLES), writePatientData, asyncHandler(async (req, res) => {
-  const adapter = requireMobileMoney();
-  const id = parseInteger(req.params.id, 'id', { min: 1 });
-  const { phone, network, email } = validateMobileMoneyRequest(req.body || {});
-  // The charge is always the full balance. An amount sent alongside it is
-  // checked rather than ignored, because silently discarding a typed figure
-  // would take more money than the operator asked for.
-  const requestedAmount = req.body?.amount === undefined || req.body?.amount === null || req.body?.amount === ''
-    ? null
-    : money(parseFiniteNumber(req.body.amount, 'amount', { min: 0.01 }));
-
-  const pending = await withTransaction(pool, async connection => {
-    const [bills] = await connection.query('SELECT * FROM bills WHERE id = ?', [id]);
-    if (bills.length === 0) throw new ApiError(404, 'Bill not found');
-    const bill = bills[0];
-    if (bill.payment_status === 'cancelled') throw new ApiError(409, 'Payments cannot be recorded for a cancelled bill');
-    // For an insured bill this is the patient's share only; the insurer's share
-    // is never charged to the patient's phone.
-    const balance = await patientBalance(connection, bill);
-    const outstanding = balance.outstanding;
-    if (outstanding <= 0) {
-      throw new ApiError(409, balance.insured
-        ? 'The patient has nothing left to pay on this bill; the remainder is due from the insurer'
-        : 'This bill has no outstanding balance');
-    }
-    return createPendingPayment({
-      connection,
-      req,
-      bill: { ...bill, outstanding },
-      amount: requestedAmount === null ? outstanding : requestedAmount,
-      phone,
-      network,
-      email,
-      receivedBy: req.user.id,
-      notes: `Mobile money request to ${network} ending ${String(phone).slice(-4)}`,
-    });
-  });
-
-  // The provider call runs with no transaction open. If it fails the pending
-  // row is failed rather than deleted, so the attempt is still auditable and
-  // the customer can be asked to try again.
-  let charge;
-  try {
-    charge = await requestChargeFromProvider(pending, { callbackUrl: paystackSettings().callbackUrl });
-  } catch (error) {
-    await withTransaction(pool, async connection => applyGatewayResult({
-      connection,
-      req,
-      paymentId: pending.paymentId,
-      result: { status: 'failed', providerReference: null, failureReason: error.message.slice(0, 300) },
-    }));
-    throw error;
-  }
-
-  const outcome = await withTransaction(pool, async connection => {
-    await attachProviderReference({
-      connection,
-      paymentId: pending.paymentId,
-      provider: charge.adapter.name,
-      providerReference: charge.result.providerReference,
-    });
-    await recordAudit({
-      req,
-      connection,
-      action: 'billing.mobile_money.requested',
-      table: 'payments',
-      recordId: pending.paymentId,
-      summary: `${pending.paymentNumber} ${pending.amount} via ${network}`,
-      after: {
-        payment_number: pending.paymentNumber,
-        bill_id: id,
-        amount: pending.amount,
-        network,
-        provider: charge.adapter.name,
-        provider_reference: charge.result.providerReference,
-        status: PENDING_PAYMENT_STATUS,
-      },
-    });
-    return recalculateBillPayment(connection, id);
-  });
-
-  res.status(202).json({
-    payment: { id: pending.paymentId, payment_number: pending.paymentNumber, amount: pending.amount, status: PENDING_PAYMENT_STATUS },
-    bill: outcome,
-    authorization_url: charge.result.authorizationUrl,
-    // The customer still has to approve on their handset, so this is accepted
-    // rather than created, and nothing counts towards the bill until then.
-    message: 'Approval request sent. Waiting for the customer to authorise it on their phone.',
   });
 }));
 
@@ -621,21 +421,16 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
   const amount = money(parseFiniteNumber(req.body?.amount, 'amount', { min: 0.01 }));
   const paymentMethod = req.body?.payment_method;
   if (!isPaymentMethod(paymentMethod)) throw new ApiError(400, 'Invalid payment method');
+  if (isLegacyPaymentMethod(paymentMethod)) {
+    // Retired methods such as mobile money are still in the database constraint
+    // so old rows read back, but money may no longer be collected under them.
+    throw new ApiError(
+      400,
+      `${paymentMethodLabel(paymentMethod)} is no longer accepted. Record the payment with cash, card, bank transfer, insurance or other.`
+    );
+  }
   const transactionReference = req.body?.transaction_reference ? String(req.body.transaction_reference).trim() : null;
   if (transactionReference && transactionReference.length > 150) throw new ApiError(400, 'transaction_reference is too long');
-
-  // Mobile money recorded through this endpoint is the assisted kind: the
-  // patient transferred to the hospital's own MoMo number and reception is
-  // entering it after the fact. The automated kind, where a prompt is pushed
-  // and the provider confirms it, is a separate endpoint and never lands here.
-  //
-  // The confirmation code is mandatory because it is the only evidence the money
-  // moved. Without it a reception error would be indistinguishable from a
-  // payment that simply never happened, which is the whole risk of this method.
-  const assistedMobileMoney = paymentMethod === MOBILE_MONEY_METHOD;
-  if (assistedMobileMoney && (!transactionReference || transactionReference.length < 4)) {
-    throw new ApiError(400, 'A mobile money confirmation code is required (at least 4 characters)');
-  }
 
   const payment = await withTransaction(pool, async connection => {
     const [bills] = await connection.query('SELECT * FROM bills WHERE id = ?', [id]);
@@ -664,16 +459,8 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
 
     const uuid = randomUUID();
     const paymentNumber = generateRecordNumber('PAY');
-    // An assisted charge is settled money, so it is recorded as completed and
-    // counts towards the bill immediately. The notes name it as manual so the
-    // audit trail separates it from provider-confirmed charges without anyone
-    // having to remember which is which.
-    const notes = assistedMobileMoney
-      ? `Assisted mobile money received${req.body?.notes ? `: ${req.body.notes}` : ''}`
-      : (req.body?.notes || null);
-    // This endpoint only ever records settled money, so the status is always
-    // completed. A pending charge can only come from the automated mobile money
-    // flow, which writes its row on a different path.
+    const notes = req.body?.notes || null;
+    // This endpoint only ever records settled money, so every row is completed.
     const [result] = await connection.query(
       `INSERT INTO payments
        (uuid, payment_number, bill_id, patient_id, amount, payment_method, status,
@@ -681,22 +468,17 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [
         uuid, paymentNumber, id, bill.patient_id, amount, paymentMethod, COMPLETED_PAYMENT_STATUS,
-        transactionReference, req.user.id, notes,
-        assistedMobileMoney ? new Date().toISOString() : null,
+        transactionReference, req.user.id, notes, new Date().toISOString(),
       ]
     );
     const updatedBill = await recalculateBillPayment(connection, id);
     await recordAudit({
       req,
       connection,
-      // A distinct action so an assisted entry is easy to find later when a
-      // patient disputes having paid.
-      action: assistedMobileMoney ? 'billing.mobile_money.assisted' : 'billing.payment.recorded',
+      action: 'billing.payment.recorded',
       table: 'payments',
       recordId: result.insertId,
-      summary: assistedMobileMoney
-        ? `${paymentNumber} ${amount} by mobile money, confirmed by ${req.user.email || `user ${req.user.id}`}`
-        : `${paymentNumber} ${amount} by ${paymentMethod}`,
+      summary: `${paymentNumber} ${amount} by ${paymentMethod}`,
       after: {
         payment_number: paymentNumber,
         amount,

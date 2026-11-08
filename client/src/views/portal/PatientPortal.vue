@@ -118,58 +118,17 @@
                 <strong>{{ bill.bill_number }}</strong>
                 <span>{{ t('insurance.netAmount') }} {{ formatCurrency(bill.net_amount) }}<template v-if="Number(bill.insurance_claim_amount) > 0"> · {{ t('insurance.insurerLabel', { name: bill.insurer_name || t('insurance.insurer') }) }} {{ formatCurrency(bill.insurance_claim_amount) }} · {{ t('insurance.patientPays') }} {{ formatCurrency(bill.patient_payable_amount) }}</template> · Paid {{ formatCurrency(bill.paid_amount) }}</span>
               </div>
-              <div v-if="canPayBill(bill)" class="payment-controls">
-                <input v-model.number="paymentAmounts[bill.id]" type="number" min="0.01" :max="outstanding(bill)" step="0.01" :disabled="isPayingBill(bill.id)" aria-label="Payment amount" />
-                <!-- Mobile money is offered alongside the card rail, and only
-                     when the hospital actually has a provider configured. -->
-                <select
-                  v-if="paymentMethodOptions.length > 1"
-                  v-model="paymentMethods[bill.id]"
-                  :disabled="isPayingBill(bill.id)"
-                  aria-label="Payment method"
-                >
-                  <option v-for="option in paymentMethodOptions" :key="option.value" :value="option.value">
-                    {{ option.label }}
-                  </option>
-                </select>
-                <template v-if="paymentMethods[bill.id] === 'mobile_money'">
-                  <input
-                    v-model.trim="mobileMoneyPhones[bill.id]"
-                    type="tel"
-                    placeholder="Mobile money number"
-                    :disabled="isPayingBill(bill.id)"
-                    aria-label="Mobile money number"
-                  />
-                  <select
-                    v-model="mobileMoneyNetworks[bill.id]"
-                    :disabled="isPayingBill(bill.id)"
-                    aria-label="Mobile money network"
-                  >
-                    <option value="" disabled>Network</option>
-                    <option v-for="network in mobileMoneyConfig.networks" :key="network.value" :value="network.value">
-                      {{ network.label }}
-                    </option>
-                  </select>
-                </template>
-                <button class="btn btn-primary btn-sm" :disabled="isPayingBill(bill.id)" @click="payBill(bill)">
-                  {{ isPayingBill(bill.id) ? 'Paying…' : (paymentMethods[bill.id] === 'mobile_money' ? 'Send Request' : 'Pay') }}
-                </button>
+              <div v-if="canPayBill(bill)" class="cashier-payment-note">
+                <strong>Pay at the cashier</strong>
+                <span>Amount due: {{ formatCurrency(outstanding(bill)) }}</span>
               </div>
               <span v-else-if="isBillCancelled(bill)" class="badge badge-gray">Cancelled</span>
-              <span v-else-if="!canPayAnything && outstanding(bill) > 0" class="badge badge-gray">Payment unavailable</span>
+              <span v-else-if="outstanding(bill) > 0" class="badge badge-gray">Pay at the cashier</span>
               <span v-else class="badge badge-success">Paid</span>
-              <div
-                v-if="paymentMessages[bill.id]"
-                :class="paymentMessageTypes[bill.id] === 'error' ? 'error-message' : 'success-message'"
-                :role="paymentMessageTypes[bill.id] === 'error' ? 'alert' : 'status'"
-                :aria-live="paymentMessageTypes[bill.id] === 'error' ? 'assertive' : 'polite'"
-              >
-                {{ paymentMessages[bill.id] }}
-              </div>
             </article>
           </div>
           <p v-else class="empty-copy">No bills are available.</p>
-          <p v-if="!canPayAnything" class="payment-disabled-note">Online payments are currently unavailable. Please contact reception.</p>
+          <p class="payment-disabled-note">Patient payments are recorded at the cashier. Please pay in person at reception.</p>
         </section>
       </template>
 
@@ -193,7 +152,7 @@
 </template>
 
 <script>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import axios from 'axios'
 import { formatCurrency, formatDate, getStatusColor } from '../../utils/helpers'
 import { getStoredItem, getStoredJson, removeStoredItem, setStoredItem, setStoredJson } from '../../utils/storage'
@@ -227,7 +186,6 @@ export default {
     const loggingIn = ref(false)
     const checkingIn = ref(false)
     const error = ref('')
-    const paymentsEnabled = ref(true)
     const checkinResult = ref(null)
     const checkin = ref(null)
     const aheadInQueue = ref(0)
@@ -235,18 +193,6 @@ export default {
     const labResults = ref([])
     const prescriptions = ref([])
     const bills = ref([])
-    const paymentAmounts = reactive({})
-    const paymentMethods = reactive({})
-    const mobileMoneyPhones = reactive({})
-    const mobileMoneyNetworks = reactive({})
-    const mobileMoneyConfig = ref({ enabled: false, provider: null, networks: [] })
-    const mobileMoneyPaymentIds = reactive({})
-    const paymentPending = reactive({})
-    const paymentMessages = reactive({})
-    const paymentMessageTypes = reactive({})
-    const paymentRequestIds = new Map()
-    const paymentRefreshState = new Map()
-    const paymentControllers = new Map()
     const tabs = [
       { id: 'appointments', label: 'Appointments' },
       { id: 'results', label: 'Lab Results' },
@@ -263,8 +209,6 @@ export default {
     let componentUnmounted = false
 
     const requestHeaders = requestToken => ({ Authorization: `Bearer ${requestToken}` })
-    const clearObject = target => Object.keys(target).forEach(key => { delete target[key] })
-
     const clearPortalData = () => {
       patient.value = null
       checkin.value = null
@@ -274,13 +218,6 @@ export default {
       labResults.value = []
       prescriptions.value = []
       bills.value = []
-      clearObject(paymentAmounts)
-      clearObject(paymentPending)
-      clearObject(paymentMessages)
-      clearObject(paymentMessageTypes)
-      paymentRequestIds.clear()
-      paymentRefreshState.clear()
-      paymentsEnabled.value = true
       error.value = ''
     }
 
@@ -300,8 +237,6 @@ export default {
         checkinController = null
       }
       checkingIn.value = false
-      paymentControllers.forEach(controller => controller.abort())
-      paymentControllers.clear()
       if (loginController) {
         loginController.abort()
         loginController = null
@@ -321,35 +256,8 @@ export default {
       }
       return Math.max(Number(bill.net_amount || 0) - Number(bill.paid_amount || 0), 0)
     }
-    const clearConfirmedPaymentKey = billId => {
-      const refreshState = paymentRefreshState.get(billId)
-      if (!refreshState) return
-      const refreshedBill = bills.value.find(candidate => String(candidate.id) === String(billId))
-      if (!refreshedBill) return
-      const expectedBalance = Math.max(refreshState.previousOutstanding - refreshState.amount, 0)
-      if (outstanding(refreshedBill) <= expectedBalance + 0.005) {
-        paymentRequestIds.delete(billId)
-        paymentRefreshState.delete(billId)
-      }
-    }
     const isBillCancelled = bill => String(bill.payment_status || '').toLowerCase() === 'cancelled'
-    // Either rail can be available on its own: the card rail is a dev/test
-    // stand-in, while mobile money needs a real provider. A bill is payable if
-    // at least one of them is switched on.
-    const canPayAnything = computed(() => paymentsEnabled.value || mobileMoneyConfig.value.enabled)
-    const paymentMethodOptions = computed(() => {
-      const options = []
-      if (paymentsEnabled.value) options.push({ value: 'card', label: 'Card' })
-      if (mobileMoneyConfig.value.enabled) options.push({ value: 'mobile_money', label: 'Mobile Money' })
-      return options
-    })
-    const canPayBill = bill => canPayAnything.value && !isBillCancelled(bill) && outstanding(bill) > 0
-    const isPayingBill = billId => !!paymentPending[billId]
-    const setPaymentMessage = (billId, message, type = 'success') => {
-      paymentMessages[billId] = message
-      paymentMessageTypes[billId] = type
-    }
-    const newRequestId = () => globalThis.crypto?.randomUUID?.() || `portal-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const canPayBill = bill => !isBillCancelled(bill) && outstanding(bill) > 0
 
     const logout = () => {
       invalidatePortalSession()
@@ -407,33 +315,6 @@ export default {
         labResults.value = labData.data?.results || []
         prescriptions.value = prescriptionData.data?.prescriptions || []
         bills.value = billPayload.bills || []
-        if (typeof billPayload.payments_enabled === 'boolean') {
-          paymentsEnabled.value = billPayload.payments_enabled
-        } else if (typeof profileData.payments_enabled === 'boolean') {
-          paymentsEnabled.value = profileData.payments_enabled
-        }
-        clearObject(paymentAmounts)
-        clearObject(paymentMethods)
-        clearObject(mobileMoneyPhones)
-        clearObject(mobileMoneyNetworks)
-        if (profileData.mobile_money) {
-          mobileMoneyConfig.value = {
-            enabled: !!profileData.mobile_money.enabled,
-            provider: profileData.mobile_money.provider || null,
-            networks: Array.isArray(profileData.mobile_money.networks) ? profileData.mobile_money.networks : []
-          }
-        }
-        const defaultMethod = paymentMethodOptions.value[0]?.value || ''
-        bills.value.forEach(bill => {
-          paymentAmounts[bill.id] = outstanding(bill)
-          // Never leave a bill on mobile money once the rail is switched off.
-          if (paymentMethods[bill.id] !== 'card' || !mobileMoneyConfig.value.enabled) {
-            paymentMethods[bill.id] = defaultMethod
-          }
-          if (!mobileMoneyPhones[bill.id]) mobileMoneyPhones[bill.id] = patient.value?.phone || ''
-          if (!mobileMoneyNetworks[bill.id]) mobileMoneyNetworks[bill.id] = mobileMoneyConfig.value.networks[0]?.value || ''
-        })
-        paymentRefreshState.forEach((_refreshState, billId) => clearConfirmedPaymentKey(billId))
         setStoredJson('portal-patient', patient.value)
         return true
       } catch (requestError) {
@@ -477,7 +358,6 @@ export default {
         if (componentUnmounted || controller.signal.aborted || requestSession !== sessionGeneration) return
         token.value = data.token
         patient.value = data.patient
-        if (typeof data.payments_enabled === 'boolean') paymentsEnabled.value = data.payments_enabled
         setStoredItem('portal-token', data.token)
         setStoredJson('portal-patient', data.patient)
         loginForm.identifier = ''
@@ -537,117 +417,6 @@ export default {
       }
     }
 
-    // Mobile money is settled on the patient's handset, so the bill is still
-    // outstanding when this returns. The webhook is what normally settles it;
-    // this poll is the patient being told, and lets a stuck charge be rechecked
-    // against the provider rather than left showing "pending" forever.
-    const MOBILE_MONEY_POLL_INTERVAL_MS = 4000
-    const MOBILE_MONEY_POLL_ATTEMPTS = 30
-    const pollMobileMoneyPayment = async (billId, paymentId, requestToken, requestSession) => {
-      for (let attempt = 0; attempt < MOBILE_MONEY_POLL_ATTEMPTS; attempt += 1) {
-        if (componentUnmounted || requestSession !== sessionGeneration || requestToken !== token.value) return
-        try {
-          const { data } = await portalApi.get(
-            `/portal/bills/${billId}/mobile-money/${paymentId}${attempt > 0 ? '?sync=1' : ''}`,
-            { headers: requestHeaders(requestToken) }
-          )
-          if (data.status === 'completed') {
-            setPaymentMessage(billId, 'Payment approved. Thank you!', 'success')
-            await loadPortalData()
-            return
-          }
-          if (data.status === 'failed') {
-            setPaymentMessage(billId, 'That payment was not approved. You can try again.', 'error')
-            await loadPortalData()
-            return
-          }
-        } catch (requestError) {
-          if (axios.isCancel(requestError)) return
-          if (requestError.response?.status === 401) { logout(); return }
-        }
-        await new Promise(resolve => setTimeout(resolve, MOBILE_MONEY_POLL_INTERVAL_MS))
-      }
-      setPaymentMessage(billId, 'Still waiting for approval on your phone. It will update here once you approve.', 'error')
-    }
-
-    const payBill = async bill => {
-      const billId = bill.id
-      const requestSession = sessionGeneration
-      const requestToken = token.value
-      if (!requestToken || paymentPending[billId] || !canPayBill(bill)) return
-
-      const isMobileMoney = paymentMethods[billId] === 'mobile_money'
-      if (isMobileMoney) {
-        const phone = String(mobileMoneyPhones[billId] || '').trim()
-        const network = String(mobileMoneyNetworks[billId] || '').trim()
-        if (!phone || !network) {
-          setPaymentMessage(billId, 'Enter your mobile money number and choose a network.', 'error')
-          return
-        }
-      }
-
-      const amount = Number(paymentAmounts[billId])
-      const previousOutstanding = outstanding(bill)
-      if (!Number.isFinite(amount) || amount <= 0 || amount > previousOutstanding) {
-        setPaymentMessage(billId, 'Enter a positive amount within the outstanding balance.', 'error')
-        return
-      }
-      if (!paymentRequestIds.has(billId)) paymentRequestIds.set(billId, newRequestId())
-      const controller = new AbortController()
-      paymentControllers.set(billId, controller)
-      paymentPending[billId] = true
-      delete paymentMessages[billId]
-      delete paymentMessageTypes[billId]
-
-      try {
-        const payload = {
-          amount,
-          payment_method: isMobileMoney ? 'mobile_money' : 'card',
-          request_id: paymentRequestIds.get(billId)
-        }
-        if (isMobileMoney) {
-          payload.phone = String(mobileMoneyPhones[billId]).trim()
-          payload.network = mobileMoneyNetworks[billId]
-        }
-        const { data } = await portalApi.post(`/portal/bills/${billId}/pay`, payload, { headers: requestHeaders(requestToken), signal: controller.signal })
-        if (
-          componentUnmounted ||
-          controller.signal.aborted ||
-          requestSession !== sessionGeneration ||
-          requestToken !== token.value
-        ) return
-        if (isMobileMoney) {
-          // The money has not moved yet, so the bill is not refreshed and no
-          // amount is treated as collected. Polling takes over from here.
-          mobileMoneyPaymentIds[billId] = data.payment_id
-          setPaymentMessage(billId, data.message || 'Approve the payment on your phone to complete it.', 'success')
-          void pollMobileMoneyPayment(billId, data.payment_id, requestToken, requestSession)
-          return
-        }
-        setPaymentMessage(billId, data.message || 'Payment recorded successfully.', 'success')
-        paymentRefreshState.set(billId, { previousOutstanding, amount })
-        await loadPortalData()
-      } catch (requestError) {
-        if (
-          componentUnmounted ||
-          controller.signal.aborted ||
-          requestSession !== sessionGeneration ||
-          requestToken !== token.value ||
-          axios.isCancel(requestError)
-        ) return
-        if (requestError.response?.status === 409) {
-          paymentRequestIds.delete(billId)
-          paymentRefreshState.delete(billId)
-        }
-        setPaymentMessage(billId, requestError.response?.data?.message || 'Payment could not be recorded.', 'error')
-      } finally {
-        if (paymentControllers.get(billId) === controller) paymentControllers.delete(billId)
-        if (!componentUnmounted && requestSession === sessionGeneration && requestToken === token.value) {
-          paymentPending[billId] = false
-        }
-      }
-    }
-
     const formatTime = value => String(value || '').slice(0, 5)
     const formatLabel = value => String(value || '').replace(/_/g, ' ').replace(/\b\w/g, character => character.toUpperCase())
 
@@ -669,11 +438,9 @@ export default {
 
     return {
       token, patient, loginForm, checkinForm, activeTab, tabs, loading, loggingIn, showPin,
-      checkingIn, error, paymentsEnabled, paymentMessages, paymentMessageTypes, checkinResult, checkin,
-      aheadInQueue, appointments, labResults, prescriptions, bills, paymentAmounts,
-      paymentMethods, mobileMoneyPhones, mobileMoneyNetworks, mobileMoneyConfig, mobileMoneyPaymentIds,
-      canPayAnything, paymentMethodOptions,
-      canPayBill, isBillCancelled, isPayingBill, login, logout, loadPortalData, checkIn, payBill,
+      checkingIn, error, checkinResult, checkin,
+      aheadInQueue, appointments, labResults, prescriptions, bills,
+      canPayBill, isBillCancelled, login, logout, loadPortalData, checkIn,
       outstanding, formatCurrency, formatDate, formatTime, formatLabel, getStatusColor,
       uiStore, moonIcon, sunIcon, eyeIcon, eyeOffIcon, t
     }
@@ -706,6 +473,11 @@ export default {
 .auth-card, .kiosk-card { width: min(100%, 520px); justify-self: center; }
 h1, h2, p { margin-top: 0; }
 form, .payment-controls { display: grid; gap: 14px; }
+.cashier-payment-note {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+  border: 1px solid var(--gray-300); border-radius: 10px; background: var(--gray-100);
+}
+.cashier-payment-note strong { font-size: 14px; }
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 input, select { width: 100%; padding: 10px 12px; border: 1px solid var(--gray-300); border-radius: 8px; font: inherit; background: var(--surface-elevated); color: var(--gray-800); }
 /* PIN reveal, styled to match the sign-in and reset screens. */

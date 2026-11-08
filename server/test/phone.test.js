@@ -6,10 +6,9 @@ process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:r
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const { PHONE_MIN_DIGITS, PHONE_MAX_DIGITS, phoneDigitsOnly } = require('../utils/phone');
 
 // A phone number is dialled, not formatted. Accepting "+250 788 123 456" next to
@@ -47,14 +46,9 @@ function createUser(token, overrides = {}) {
     });
 }
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 test('the rule itself is digits only', () => {
   assert.equal(phoneDigitsOnly('0788123456'), true);

@@ -6,10 +6,9 @@ process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:r
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 
 const tokenCache = new Map();
 
@@ -27,14 +26,9 @@ function bearer(token) {
   return { Authorization: `Bearer ${token}` };
 }
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 // Picks two seeded medicines and reports the stock each started with, so
 // receipts can be asserted against a real before/after rather than a constant.

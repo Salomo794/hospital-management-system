@@ -29,10 +29,15 @@
           <div class="lookup-input-group">
             <input
               v-model="lookupCode"
+              @input="handleLookupInput"
               @keyup.enter="lookupPatient"
               placeholder="e.g. 4821"
               class="lookup-input"
-              :class="{ 'lookup-input--error': lookupError, 'lookup-input--success': lookupResult }"
+              :class="{
+                'lookup-input--error': lookupError,
+                'lookup-input--success': lookupResult,
+                'lookup-input--loading': lookupLoading,
+              }"
               spellcheck="false"
               autocomplete="off"
             />
@@ -571,27 +576,50 @@ export default {
     }
 
     /* ── lookup ── */
+    // Typing triggers lookups while one may still be in flight, so only the
+    // newest request may write the result; older replies are dropped.
+    let lookupRequestId = 0
+
     const lookupPatient = async () => {
       lookupError.value  = ''
       lookupResult.value = null
       const code = lookupCode.value.trim()
       if (!code) { lookupError.value = 'Please enter an access code.'; return }
+      const requestId = ++lookupRequestId
       lookupLoading.value = true
       try {
         const { data } = await axios.get(`/api/patients/lookup/${encodeURIComponent(code)}`)
+        if (requestId !== lookupRequestId) return
         lookupResult.value = data.patient
       } catch (e) {
+        if (requestId !== lookupRequestId) return
         lookupError.value = e.response?.data?.message || 'No patient found for this code.'
       } finally {
-        lookupLoading.value = false
+        if (requestId === lookupRequestId) lookupLoading.value = false
       }
     }
 
     const clearLookup = () => {
+      lookupRequestId += 1
+      lookupLoading.value = false
       lookupCode.value   = ''
       lookupResult.value = null
       lookupError.value  = ''
     }
+
+    const handleLookupInput = debounce(() => {
+      const code = lookupCode.value.trim()
+      lookupError.value = ''
+
+      if (!code) {
+        lookupRequestId += 1
+        lookupLoading.value = false
+        lookupResult.value = null
+        return
+      }
+
+      lookupPatient()
+    }, 250)
 
     onMounted(loadPatients)
 
@@ -603,7 +631,7 @@ export default {
       today, bloodTypes, totalPages, pageRange,
       formatDate, debouncedSearch, hasAllergy, hasClinicalCondition, authStore,
       openCreateModal, openEditModal, closeModal, savePatient, deletePatient,
-      lookupPatient, clearLookup,
+      lookupPatient, clearLookup, handleLookupInput,
       PHONE_MAX_DIGITS,
     }
   }
@@ -655,6 +683,7 @@ export default {
 .lookup-input:focus { border-color: var(--focus-ring); box-shadow: 0 0 0 3px rgba(20,184,166,.2); }
 .lookup-input--error   { border-color: var(--danger) !important; }
 .lookup-input--success { border-color: var(--focus-ring) !important; }
+.lookup-input--loading { border-color: rgba(251,191,36,.9) !important; box-shadow: 0 0 0 3px rgba(251,191,36,.18); }
 
 .lookup-error { font-size: 12.5px; color: #f87171; }
 

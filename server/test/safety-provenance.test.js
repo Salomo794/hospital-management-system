@@ -12,19 +12,14 @@ process.env.NODE_ENV = 'test';
 
 const serverDirectory = path.join(__dirname, '..');
 const script = path.join(serverDirectory, 'config', 'interactions.js');
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const { readProvenance, startupWarning, describeProvenance, DEMO_SOURCE } = require('../utils/safetyProvenance');
 const { evaluateSafety } = require('../utils/safety');
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
-
-after(async () => {
-  await pool.close();
+buildBeforeTests();
+buildGuard();
+after(() => {
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 });
 

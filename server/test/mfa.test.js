@@ -13,19 +13,15 @@ delete process.env.SMTP_HOST;
 delete process.env.SMTP_USER;
 delete process.env.PUBLIC_URL;
 
-const setupDatabase = require('../config/setup');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 
 const SEED_PASSWORD = 'password123';
 
-before(async () => {
-  await setupDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 async function createUser() {
   const email = `mfa-${crypto.randomUUID()}@hospital.test`;

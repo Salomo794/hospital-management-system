@@ -5,14 +5,10 @@ const request = require('supertest');
 process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:root@127.0.0.1:3306/hms_test';
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
-process.env.ALLOW_SIMULATED_PAYMENTS = 'true';
-process.env.MOBILE_MONEY_ENABLED = 'true';
-process.env.MOBILE_MONEY_MOCK = 'true';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const rateLimit = require('../middleware/rateLimit');
 const { patientBalanceById } = require('../utils/bills');
 
@@ -36,9 +32,8 @@ const unique = label => `${label}-${Date.now()}-${++counter}`;
 // async) can still send an administrator's token.
 let adminHeaders;
 
+buildBeforeTests();
 before(async () => {
-  await setupDatabase();
-  await seedDatabase();
   adminHeaders = await as('admin@hospital.com');
 });
 
@@ -48,9 +43,7 @@ beforeEach(() => {
   rateLimit.clearAll();
 });
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 async function createInsurer(overrides = {}) {
   const response = await request(app)
@@ -366,19 +359,6 @@ test('the desk collects only the patient\'s share, and the insurer\'s share is s
   assert.equal(balance.insured, true);
   assert.equal(balance.outstanding, 0);
   assert.equal(balance.insurerShare, 80);
-});
-
-test('mobile money for an insured bill asks the patient for their share only', async () => {
-  const { patient } = await insuredPatient({ coverage_percent: 80 });
-  const bill = await createBill(patient.id);
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set(await admin())
-    .send({ phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(202);
-  assert.equal(Number(initiated.body.payment.amount), 20, 'charged the patient\'s 20, not the whole 100');
-  // A pending charge is not money yet, so the patient's balance is unchanged.
-  assert.equal((await patientBalanceById(pool, bill.id)).outstanding, 20);
 });
 
 test('a claim goes from draft to paid, records the insurer\'s money against the bill, and logs every step', async () => {
@@ -736,22 +716,13 @@ test('the portal shows an insured patient their own balance and never asks them 
   assert.equal(mine.patient_balance, 20);
   assert.ok(mine.insurer_name);
 
-  const initiated = await request(app)
+  // Patients pay at the desk now, so the portal has no payment route left to
+  // call; the list above is the whole of what the portal exposes about money.
+  await request(app)
     .post(`/api/portal/bills/${bill.id}/pay`)
     .set(auth)
-    .send({ payment_method: 'mobile_money', phone: '0551234567', network: 'mtn', request_id: unique('portal-ins') })
-    .expect(202);
-  assert.equal(initiated.body.amount, 20, 'asked for the patient\'s 20, not the whole 100');
-  // The charge is only pending until the patient approves it, so the 20 is
-  // still owed; what matters is that it was never the whole 100.
-  assert.equal(initiated.body.balance_remaining, 20);
-
-  // An insured patient cannot record an "insurance" payment themselves.
-  const selfInsurance = await request(app)
-    .post(`/api/portal/bills/${bill.id}/pay`)
-    .set(auth)
-    .send({ payment_method: 'insurance', amount: 80, request_id: unique('portal-self') });
-  assert.ok([400, 503].includes(selfInsurance.status), `unexpected ${selfInsurance.status}`);
+    .send({ amount: 20 })
+    .expect(404);
 });
 
 test('refunding the patient\'s payment reopens their share, not the insurer\'s', async () => {
@@ -827,8 +798,12 @@ test('upgrading an older database adds the insurance structure, links matching p
   // the upgrade path that real installations take.
   const run = async () => {
     process.env.NODE_ENV = 'development';
+    // Setup never wipes outside the test environment, which is what is being
+    // exercised here, so the guard has to take the exclusive lock itself: a
+    // parallel test file resetting the schema would otherwise race this one.
+    const { useDatabase } = require('./support/database');
     try {
-      await setupDatabase();
+      await useDatabase(setupDatabase);
     } finally {
       process.env.NODE_ENV = 'test';
     }

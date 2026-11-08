@@ -128,121 +128,128 @@ async function ensureIndex(conn, name, table, columns, unique) {
 }
 
 async function setup() {
-  const conn = await pool.getConnection();
+    const conn = await pool.getConnection();
 
-  try {
-    if (process.env.NODE_ENV === 'test') {
-      await conn.query('SET FOREIGN_KEY_CHECKS = 0');
-      try {
-        const [existingTables] = await conn.query(
-          "SELECT TABLE_NAME AS table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
-        );
-        for (const { table_name: tableName } of existingTables) {
-          await conn.query(`DROP TABLE IF EXISTS \`${tableName}\``);
+    try {
+      if (process.env.NODE_ENV === 'test') {
+        await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+        try {
+          const [existingTables] = await conn.query(
+            "SELECT TABLE_NAME AS table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
+          );
+          for (const { table_name: tableName } of existingTables) {
+            await conn.query(`DROP TABLE IF EXISTS \`${tableName}\``);
+          }
+        } finally {
+          await conn.query('SET FOREIGN_KEY_CHECKS = 1');
         }
-      } finally {
-        await conn.query('SET FOREIGN_KEY_CHECKS = 1');
       }
-    }
-    for (const statement of schemaTables) await conn.query(statement);
+      for (const statement of schemaTables) await conn.query(statement);
 
-    await conn.query(`
-      UPDATE checkins
-      SET checkin_date = COALESCE(DATE(checkin_time), DATE(created_at), CURRENT_DATE)
-      WHERE checkin_date IS NULL OR TRIM(checkin_date) = ''
-    `);
+      await conn.query(`
+        UPDATE checkins
+        SET checkin_date = COALESCE(DATE(checkin_time), DATE(created_at), CURRENT_DATE)
+        WHERE checkin_date IS NULL OR TRIM(checkin_date) = ''
+      `);
 
-    const [duplicateCheckins] = await conn.query(`
-      SELECT patient_id, checkin_date, COUNT(*) AS duplicate_count
-      FROM checkins
-      WHERE status IN ('waiting', 'in_consultation')
-      GROUP BY patient_id, checkin_date
-      HAVING COUNT(*) > 1
-      ORDER BY patient_id, checkin_date
-      LIMIT 10
-    `);
-    if (duplicateCheckins.length > 0) {
-      const summary = duplicateCheckins
-        .map(row => `patient ${row.patient_id} on ${row.checkin_date || 'an unknown date'} (${row.duplicate_count} rows)`)
-        .join('; ');
-      throw new Error(
-        'Cannot create the active check-in index because duplicate legacy check-ins remain '
-        + `(${summary}). Resolve them and rerun setup.`
-      );
-    }
-    const [undatedCheckins] = await conn.query(`
-      SELECT id FROM checkins
-      WHERE status IN ('waiting', 'in_consultation') AND checkin_date IS NULL
-      ORDER BY id LIMIT 10
-    `);
-    if (undatedCheckins.length > 0) {
-      throw new Error(
-        'Cannot create the active check-in index because legacy check-ins have no valid checkin_date '
-        + `(check-in IDs: ${undatedCheckins.map(row => row.id).join(', ')}). Repair them and rerun setup.`
-      );
-    }
-    const [duplicateAdmissions] = await conn.query(`
-      SELECT patient_id, COUNT(*) AS duplicate_count
-      FROM admissions
-      WHERE status = 'admitted'
-      GROUP BY patient_id
-      HAVING COUNT(*) > 1
-      ORDER BY patient_id
-      LIMIT 10
-    `);
-    if (duplicateAdmissions.length > 0) {
-      const summary = duplicateAdmissions
-        .map(row => `patient ${row.patient_id} (${row.duplicate_count} rows)`)
-        .join('; ');
-      throw new Error(
-        'Cannot create the active admission index because duplicate legacy admissions remain '
-        + `(${summary}). Resolve them and rerun setup.`
-      );
-    }
+      const [duplicateCheckins] = await conn.query(`
+        SELECT patient_id, checkin_date, COUNT(*) AS duplicate_count
+        FROM checkins
+        WHERE status IN ('waiting', 'in_consultation')
+        GROUP BY patient_id, checkin_date
+        HAVING COUNT(*) > 1
+        ORDER BY patient_id, checkin_date
+        LIMIT 10
+      `);
+      if (duplicateCheckins.length > 0) {
+        const summary = duplicateCheckins
+          .map(row => `patient ${row.patient_id} on ${row.checkin_date || 'an unknown date'} (${row.duplicate_count} rows)`)
+          .join('; ');
+        throw new Error(
+          'Cannot create the active check-in index because duplicate legacy check-ins remain '
+          + `(${summary}). Resolve them and rerun setup.`
+        );
+      }
+      const [undatedCheckins] = await conn.query(`
+        SELECT id FROM checkins
+        WHERE status IN ('waiting', 'in_consultation') AND checkin_date IS NULL
+        ORDER BY id LIMIT 10
+      `);
+      if (undatedCheckins.length > 0) {
+        throw new Error(
+          'Cannot create the active check-in index because legacy check-ins have no valid checkin_date '
+          + `(check-in IDs: ${undatedCheckins.map(row => row.id).join(', ')}). Repair them and rerun setup.`
+        );
+      }
+      const [duplicateAdmissions] = await conn.query(`
+        SELECT patient_id, COUNT(*) AS duplicate_count
+        FROM admissions
+        WHERE status = 'admitted'
+        GROUP BY patient_id
+        HAVING COUNT(*) > 1
+        ORDER BY patient_id
+        LIMIT 10
+      `);
+      if (duplicateAdmissions.length > 0) {
+        const summary = duplicateAdmissions
+          .map(row => `patient ${row.patient_id} (${row.duplicate_count} rows)`)
+          .join('; ');
+        throw new Error(
+          'Cannot create the active admission index because duplicate legacy admissions remain '
+          + `(${summary}). Resolve them and rerun setup.`
+        );
+      }
 
-    for (const [table, column, definition] of additiveColumns) {
-      await ensureColumn(conn, table, column, definition);
-    }
-    for (const [table, column, referencedTable, onDelete] of additiveForeignKeys) {
-      await ensureForeignKey(conn, table, column, referencedTable, onDelete);
-    }
+      for (const [table, column, definition] of additiveColumns) {
+        await ensureColumn(conn, table, column, definition);
+      }
 
-    // Insurance backfill. All three statements are idempotent and only touch
-    // rows that have not been handled yet.
-    await ensureDefaultInsurers(conn);
-    // Link patients whose free-text provider matches a known insurer by name or
-    // code. The text column is left as it was, so nothing is lost if the match
-    // is wrong; an unmatched value simply stays as typed.
-    await conn.query(`
-      UPDATE patients p
-      JOIN insurers i
-        ON LOWER(TRIM(p.insurance_provider)) = LOWER(i.name)
-        OR LOWER(TRIM(p.insurance_provider)) = LOWER(i.code)
-      SET p.insurer_id = i.id
-      WHERE p.insurer_id IS NULL AND p.insurance_provider IS NOT NULL AND TRIM(p.insurance_provider) <> ''
-    `);
-    // Bills made before insurance existed were wholly the patient's to pay.
-    await conn.query(`
-      UPDATE bills
-      SET patient_payable_amount = GREATEST(net_amount - COALESCE(insurance_claim_amount, 0), 0)
-      WHERE patient_payable_amount IS NULL
-    `);
+      // Insurance backfill. All three statements are idempotent and only touch
+      // rows that have not been handled yet.
+      await ensureDefaultInsurers(conn);
+      // Link patients whose free-text provider matches a known insurer by name or
+      // code. The text column is left as it was, so nothing is lost if the match
+      // is wrong; an unmatched value simply stays as typed.
+      await conn.query(`
+        UPDATE patients p
+        JOIN insurers i
+          ON LOWER(TRIM(p.insurance_provider)) = LOWER(i.name)
+          OR LOWER(TRIM(p.insurance_provider)) = LOWER(i.code)
+        SET p.insurer_id = i.id
+        WHERE p.insurer_id IS NULL AND p.insurance_provider IS NOT NULL AND TRIM(p.insurance_provider) <> ''
+      `);
+      // Bills made before insurance existed were wholly the patient's to pay.
+      await conn.query(`
+        UPDATE bills
+        SET patient_payable_amount = GREATEST(net_amount - COALESCE(insurance_claim_amount, 0), 0)
+        WHERE patient_payable_amount IS NULL
+      `);
 
-    for (const [table, column, definition] of generatedColumns) {
-      await ensureGeneratedColumn(conn, table, column, definition);
-    }
-    for (const [name, table, columns, unique] of indexes) {
-      await ensureIndex(conn, name, table, columns, unique);
-    }
+      for (const [table, column, definition] of generatedColumns) {
+        await ensureGeneratedColumn(conn, table, column, definition);
+      }
+      // Every column an index covers must exist before the index is built, so
+      // this runs after both the additive and the generated columns. It used to
+      // run before them, and on a fresh database MySQL checks an index's columns
+      // as soon as the statement's first clause executes: the unique slot
+      // indexes named active_slot columns the ALTER had not added yet, so setup
+      // failed with "Duplicate key name" when the index half of the multi-clause
+      // ALTER survived the failed clause and then ran again.
+      for (const [table, column, referencedTable, onDelete] of additiveForeignKeys) {
+        await ensureForeignKey(conn, table, column, referencedTable, onDelete);
+      }
+      for (const [name, table, columns, unique] of indexes) {
+        await ensureIndex(conn, name, table, columns, unique);
+      }
 
-    await pool.isReady();
-    console.log('All tables and indexes created successfully (MySQL)!');
-  } catch (error) {
-    console.error('Error creating tables:', error);
-    throw error;
-  } finally {
-    conn.release();
-  }
+      await pool.isReady();
+      console.log('All tables and indexes created successfully (MySQL)!');
+    } catch (error) {
+      console.error('Error creating tables:', error);
+      throw error;
+    } finally {
+      conn.release();
+    }
 }
 
 if (require.main === module) {
