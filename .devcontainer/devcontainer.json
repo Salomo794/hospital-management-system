@@ -1,0 +1,26 @@
+{
+  "name": "Hospital Management System",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "forwardPorts": [3000, 5000, 3306],
+  "portsAttributes": {
+    "3000": { "label": "Client (Vite)", "onAutoForward": "notify" },
+    "5000": { "label": "Server (Express)", "onAutoForward": "notify" },
+    "3306": { "label": "MySQL", "onAutoForward": "silent" }
+  },
+  "postCreateCommand": "npm run install:all && (test -f server/.env || cp server/.env.example server/.env) && npm run db:setup && npm run db:seed",
+  "postStartCommand": "echo 'HMS codespace ready. Run: npm run dev'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "Vue.volar",
+        "esbenp.prettier-vscode"
+      ],
+      "settings": {
+        "editor.formatOnSave": true
+      }
+    }
+  }
+}
