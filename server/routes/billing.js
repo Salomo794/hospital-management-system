@@ -9,9 +9,9 @@ const { randomUUID, generateRecordNumber } = require('../utils/ids');
 const {
   PAYMENT_METHODS,
   isPaymentMethod,
-  PENDING_PAYMENT_STATUS,
+  isLegacyPaymentMethod,
+  paymentMethodLabel,
   COMPLETED_PAYMENT_STATUS,
-  MOBILE_MONEY_METHOD,
 } = require('../config/paymentMethods');
 const { recordAudit, pick } = require('../utils/audit');
 const { money, patientBalance, patientBalanceById, recalculateBillPayment } = require('../utils/bills');
@@ -205,29 +205,6 @@ router.post('/preview', authenticate, authorize(...BILLING_ROLES), readPatientDa
     insurer_share: plan.insurerShare,
     patient_share: plan.patientShare,
   });
-}));
-
-// Provider-backed mobile-money collection has been removed. Staff still record
-// any mobile-money payment through the normal cashier flow, but no automated
-// online collection route remains active.
-router.get('/mobile-money/config', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Provider-backed mobile-money collection is disabled. Please record the payment at the cashier.');
-}));
-
-router.post('/mobile-money/webhook', asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Provider-backed mobile-money collection is disabled. Please record the payment at the cashier.');
-}));
-
-router.get('/mobile-money/payments/:paymentId', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Provider-backed mobile-money collection is disabled. Please record the payment at the cashier.');
-}));
-
-router.post('/mobile-money/payments/:paymentId/cancel', authenticate, authorize(...BILLING_ROLES), asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Provider-backed mobile-money collection is disabled. Please record the payment at the cashier.');
-}));
-
-router.post('/:id/mobile-money', authenticate, authorize(...BILLING_ROLES), writePatientData, asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Provider-backed mobile-money collection is disabled. Please record the payment at the cashier.');
 }));
 
 // CSV export of bills, with the same filters as the list. Declared before
@@ -444,21 +421,16 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
   const amount = money(parseFiniteNumber(req.body?.amount, 'amount', { min: 0.01 }));
   const paymentMethod = req.body?.payment_method;
   if (!isPaymentMethod(paymentMethod)) throw new ApiError(400, 'Invalid payment method');
+  if (isLegacyPaymentMethod(paymentMethod)) {
+    // Retired methods such as mobile money are still in the database constraint
+    // so old rows read back, but money may no longer be collected under them.
+    throw new ApiError(
+      400,
+      `${paymentMethodLabel(paymentMethod)} is no longer accepted. Record the payment with cash, card, bank transfer, insurance or other.`
+    );
+  }
   const transactionReference = req.body?.transaction_reference ? String(req.body.transaction_reference).trim() : null;
   if (transactionReference && transactionReference.length > 150) throw new ApiError(400, 'transaction_reference is too long');
-
-  // Mobile money recorded through this endpoint is the assisted kind: the
-  // patient transferred to the hospital's own MoMo number and reception is
-  // entering it after the fact. The automated kind, where a prompt is pushed
-  // and the provider confirms it, is a separate endpoint and never lands here.
-  //
-  // The confirmation code is mandatory because it is the only evidence the money
-  // moved. Without it a reception error would be indistinguishable from a
-  // payment that simply never happened, which is the whole risk of this method.
-  const assistedMobileMoney = paymentMethod === MOBILE_MONEY_METHOD;
-  if (assistedMobileMoney && (!transactionReference || transactionReference.length < 4)) {
-    throw new ApiError(400, 'A mobile money confirmation code is required (at least 4 characters)');
-  }
 
   const payment = await withTransaction(pool, async connection => {
     const [bills] = await connection.query('SELECT * FROM bills WHERE id = ?', [id]);
@@ -487,16 +459,8 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
 
     const uuid = randomUUID();
     const paymentNumber = generateRecordNumber('PAY');
-    // An assisted charge is settled money, so it is recorded as completed and
-    // counts towards the bill immediately. The notes name it as manual so the
-    // audit trail separates it from provider-confirmed charges without anyone
-    // having to remember which is which.
-    const notes = assistedMobileMoney
-      ? `Assisted mobile money received${req.body?.notes ? `: ${req.body.notes}` : ''}`
-      : (req.body?.notes || null);
-    // This endpoint only ever records settled money, so the status is always
-    // completed. A pending charge can only come from the automated mobile money
-    // flow, which writes its row on a different path.
+    const notes = req.body?.notes || null;
+    // This endpoint only ever records settled money, so every row is completed.
     const [result] = await connection.query(
       `INSERT INTO payments
        (uuid, payment_number, bill_id, patient_id, amount, payment_method, status,
@@ -504,22 +468,17 @@ router.post('/:id/payments', authenticate, authorize(...BILLING_ROLES), writePat
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [
         uuid, paymentNumber, id, bill.patient_id, amount, paymentMethod, COMPLETED_PAYMENT_STATUS,
-        transactionReference, req.user.id, notes,
-        assistedMobileMoney ? new Date().toISOString() : null,
+        transactionReference, req.user.id, notes, new Date().toISOString(),
       ]
     );
     const updatedBill = await recalculateBillPayment(connection, id);
     await recordAudit({
       req,
       connection,
-      // A distinct action so an assisted entry is easy to find later when a
-      // patient disputes having paid.
-      action: assistedMobileMoney ? 'billing.mobile_money.assisted' : 'billing.payment.recorded',
+      action: 'billing.payment.recorded',
       table: 'payments',
       recordId: result.insertId,
-      summary: assistedMobileMoney
-        ? `${paymentNumber} ${amount} by mobile money, confirmed by ${req.user.email || `user ${req.user.id}`}`
-        : `${paymentNumber} ${amount} by ${paymentMethod}`,
+      summary: `${paymentNumber} ${amount} by ${paymentMethod}`,
       after: {
         payment_number: paymentNumber,
         amount,

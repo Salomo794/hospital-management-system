@@ -6,10 +6,9 @@ process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:r
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const { csvCell, toCsv } = require('../utils/csv');
 
 const tokens = new Map();
@@ -20,14 +19,9 @@ async function login(email = 'admin@hospital.com') {
   return response.body.token;
 }
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 test('csvCell quotes special characters and neutralises spreadsheet formulas', () => {
   assert.equal(csvCell('plain'), 'plain');

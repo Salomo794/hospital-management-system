@@ -5,12 +5,10 @@ const request = require('supertest');
 process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:root@127.0.0.1:3306/hms_test';
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
-process.env.ALLOW_SIMULATED_PAYMENTS = 'true';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 
 const tokenCache = new Map();
 
@@ -24,14 +22,9 @@ async function login(email = 'admin@hospital.com') {
   return response.body.token;
 }
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 async function createBill({ unitPrice = 80, adminToken }) {
   const patient = await request(app)
@@ -184,7 +177,7 @@ test('a refunded bill can be paid again without drift', async () => {
   const repaid = await request(app)
     .post(`/api/billing/${billId}/payments`)
     .set('Authorization', `Bearer ${adminToken}`)
-    .send({ amount: 40, payment_method: 'upi' })
+    .send({ amount: 40, payment_method: 'card' })
     .expect(201);
   assert.equal(repaid.body.bill.paid_amount, 40);
   assert.equal(repaid.body.bill.payment_status, 'paid');
@@ -543,7 +536,7 @@ test('a staff member can update their own name but not their own access', async 
   assert.match(entry.old_values, /Ada/);
 });
 
-test('a patient portal payment is attributed to the patient, not a staff id', async () => {
+test('a patient session cannot record a bill payment', async () => {
   const adminToken = await login();
   const unique = `portal-audit-${Date.now()}@example.com`;
   const created = await request(app)
@@ -574,19 +567,20 @@ test('a patient portal payment is attributed to the patient, not a staff id', as
     })
     .expect(201);
 
+  // Portal payments were removed. A patient token must not stand in for a
+  // staff session on the cashier endpoint, and the portal has no payment route
+  // of its own.
+  await request(app)
+    .post(`/api/billing/${bill.body.id}/payments`)
+    .set('Authorization', `Bearer ${portal.body.token}`)
+    .send({ amount: 30, payment_method: 'card' })
+    .expect(401);
   await request(app)
     .post(`/api/portal/bills/${bill.body.id}/pay`)
     .set('Authorization', `Bearer ${portal.body.token}`)
-    .send({ amount: 30, payment_method: 'card', request_id: `portal-audit-${Date.now()}` })
-    .expect(200);
+    .send({ amount: 30, payment_method: 'card' })
+    .expect(404);
 
-  const log = await request(app)
-    .get('/api/audit?action=billing.portal_payment.recorded')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .expect(200);
-  const entry = log.body.entries[0];
-  assert.equal(entry.actor_type, 'patient');
-  // A patient id shares a namespace with user ids, so it must not land in user_id.
-  assert.equal(entry.user_id, null);
-  assert.equal(entry.actor_label, unique);
+  const [rows] = await pool.query('SELECT paid_amount FROM bills WHERE id = ?', [bill.body.id]);
+  assert.equal(Number(rows[0].paid_amount), 0, 'no money may be recorded from the portal');
 });

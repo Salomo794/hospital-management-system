@@ -10,17 +10,18 @@ process.env.NODE_ENV = 'test';
 process.env.BACKUP_ENCRYPTION_KEY = '';
 
 const pool = require('../config/database');
-const setupDatabase = require('../config/setup');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const { createBackup, verifyBackup } = require('../config/mysqlBackup');
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-mysql-backup-test-'));
 
-after(async () => {
-  await pool.close();
+buildGuard();
+after(() => {
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 });
 
+buildBeforeTests();
+
 test('MySQL backup is written, verified, and includes the schema', async () => {
-  await setupDatabase();
   const { file, manifest } = await createBackup({ directory: tempDirectory });
   assert.equal(manifest.encrypted, false);
   assert.equal((await verifyBackup(file)).file, path.basename(file));

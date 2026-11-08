@@ -13,11 +13,10 @@ delete process.env.SMTP_HOST;
 delete process.env.SMTP_USER;
 delete process.env.PUBLIC_URL;
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const { MIN_LENGTH } = require('../utils/passwordPolicy');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const mailer = require('../services/mailer');
 const { hashToken } = require('../services/passwordReset');
 
@@ -30,10 +29,7 @@ const SEED_PASSWORD = 'password123';
 let sent = [];
 let userCounter = 0;
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-});
+buildBeforeTests();
 
 beforeEach(() => {
   sent = [];

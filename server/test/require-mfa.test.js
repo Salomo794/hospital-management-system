@@ -8,19 +8,15 @@ process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 process.env.MFA_REQUIRED_ROLES = 'admin';
 
-const setupDatabase = require('../config/setup');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 
 const SEED_PASSWORD = 'password123';
 
-before(async () => {
-  await setupDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 async function createUser(role, emailSuffix, withMfa) {
   const bcrypt = require('bcryptjs');

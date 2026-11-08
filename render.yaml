@@ -27,8 +27,6 @@ services:
         sync: false
       - key: APP_TIMEZONE
         value: Africa/Kigali
-      - key: ALLOW_SIMULATED_PAYMENTS
-        value: false
       - key: BACKUP_ENCRYPTION_KEY
         sync: false
       - key: SMTP_HOST

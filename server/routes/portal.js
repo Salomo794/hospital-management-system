@@ -9,8 +9,6 @@ const {
 } = require('../utils/http');
 const { randomUUID } = require('../utils/ids');
 const { FixedWindowRateLimiter } = require('../utils/rateLimiter');
-const { isPaymentMethod, MOBILE_MONEY_METHOD } = require('../config/paymentMethods');
-const { publicConfig: mobileMoneyPublicConfig } = require('../config/mobileMoney');
 const { patientBalance } = require('../utils/bills');
 const { zonedDate, zonedDateTime } = require('../config/time');
 
@@ -37,25 +35,6 @@ const INVALID_CHECKIN_CREDENTIALS = 'Invalid patient credentials';
 const portalSessionIfPresent = (req, res, next) => (
   readBearerToken(req) ? authenticatePortal(req, res, next) : next()
 );
-
-function paymentsEnabled() {
-  // Online patient payments are intentionally disabled. All patient balances are
-  // settled in person at the cashier, which keeps the flow auditable and avoids
-  // collecting money through an unapproved online channel.
-  return false;
-}
-
-// The portal has no provider-backed payment path. Patient balances are settled in
-// person at the cashier and any online payment attempt is rejected explicitly.
-function payBillByMobileMoney(req, res, id) {
-  throw new ApiError(503, 'Payments are processed at the cashier. Please pay in person.');
-}
-
-// Polls a portal-initiated charge. `?sync=1` asks the provider directly, which
-// is what the browser does while the patient is still typing their PIN.
-router.get('/bills/:id/mobile-money/:paymentId', authenticatePortal, asyncHandler(async (req, res) => {
-  throw new ApiError(503, 'Payments are processed at the cashier. Please pay in person.');
-}));
 
 async function findPatientByIdentifier(identifier) {
   const value = String(identifier || '').trim();
@@ -102,7 +81,6 @@ router.post('/login', asyncHandler(async (req, res) => {
   );
   res.json({
     token,
-    payments_enabled: paymentsEnabled(),
     patient: {
       id: patient.id,
       uuid: patient.uuid,
@@ -268,11 +246,8 @@ router.get('/me', authenticatePortal, asyncHandler(async (req, res) => {
     patient: rows[0],
     checkin: todayCheckins[0] || null,
     ahead_in_queue: aheadRows[0].count,
-    payments_enabled: paymentsEnabled(),
-    // Mobile money settles against a real provider rather than a stand-in, so
-    // it carries its own gate and is advertised separately. This is the same
-    // public config staff see: the provider name and network list, no secret.
-    mobile_money: mobileMoneyPublicConfig(),
+    // Patients pay at the desk, so the portal never offers to take money.
+    payments_enabled: false,
   });
 }));
 
@@ -338,16 +313,6 @@ router.get('/bills', authenticatePortal, asyncHandler(async (req, res) => {
     bills.push({ ...row, patient_balance: Math.max(balance.outstanding, 0) });
   }
   res.json({ bills });
-}));
-
-router.post('/bills/:id/pay', authenticatePortal, asyncHandler(async (req, res) => {
-  const id = parseInteger(req.params.id, 'id', { min: 1 });
-  const paymentMethod = req.body?.payment_method || 'card';
-  if (!isPaymentMethod(paymentMethod)) throw new ApiError(400, 'Invalid payment method');
-  if (paymentMethod === MOBILE_MONEY_METHOD || !paymentsEnabled()) {
-    throw new ApiError(503, 'Payments are processed at the cashier. Please pay in person.');
-  }
-  throw new ApiError(503, 'Payments are processed at the cashier. Please pay in person.');
 }));
 
 module.exports = router;

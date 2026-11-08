@@ -6,30 +6,12 @@ const request = require('supertest');
 process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:root@127.0.0.1:3306/hms_test';
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
-process.env.ALLOW_SIMULATED_PAYMENTS = 'true';
-// The mock rail exercises the real pending -> settled lifecycle without a
-// Paystack account. It is refused in production by config/mobileMoney.js.
-process.env.MOBILE_MONEY_ENABLED = 'true';
-process.env.MOBILE_MONEY_MOCK = 'true';
 
-const setupDatabase = require('../config/setup');
-const seedDatabase = require('../config/seed');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const rateLimit = require('../middleware/rateLimit');
 const { evaluateSafety } = require('../utils/safety');
-const { settleMockCharge, getMockCharge, mockWebhookSignature } = require('../services/mobileMoney');
-
-// Signs and posts exactly these bytes. Supertest re-serialises an object, so the
-// signature has to be computed over the literal string that goes on the wire.
-function signedWebhook(payload) {
-  const body = JSON.stringify(payload);
-  return request(app)
-    .post('/api/billing/mobile-money/webhook')
-    .set('Content-Type', 'application/json')
-    .set('x-paystack-signature', mockWebhookSignature(body))
-    .send(body);
-}
 
 async function createBillWithBalance(adminToken, unitPrice, patientId) {
   const patient = patientId
@@ -58,6 +40,18 @@ async function createBillWithBalance(adminToken, unitPrice, patientId) {
 }
 
 const tokenCache = new Map();
+let adminHasMfa = false;
+
+// Enabled lazily by the first test that runs, because the schema is reset once
+// per file and tests are not guaranteed to start before each other.
+async function enableAdminMfa() {
+  if (adminHasMfa) return;
+  await pool.query(
+    'UPDATE users SET mfa_enabled = 1, mfa_secret = ? WHERE email = ?',
+    ['GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 'admin@hospital.com']
+  );
+  adminHasMfa = true;
+}
 
 async function login(email = 'admin@hospital.com') {
   if (tokenCache.has(email)) return tokenCache.get(email);
@@ -82,25 +76,15 @@ async function login(email = 'admin@hospital.com') {
   return response.body.token;
 }
 
-before(async () => {
-  await setupDatabase();
-  await seedDatabase();
-  // Enable MFA for the demo admin so user-management routes protected by
-  // requireMfa are accessible in tests.
-  await pool.query(
-    'UPDATE users SET mfa_enabled = 1, mfa_secret = ? WHERE email = ?',
-    ['GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 'admin@hospital.com']
-  );
-});
-
-after(async () => {
-  await pool.close();
-});
+buildBeforeTests();
 
 test('health checks the initialized database', async () => {
+  await enableAdminMfa();
   const response = await request(app).get('/api/health').expect(200);
   assert.equal(response.body.status, 'OK');
 });
+
+buildGuard();
 
 test('patient registration issues a unique 4-digit numeric access code', async () => {
   const token = await login();
@@ -363,10 +347,11 @@ test('payment methods are published to the client and accepted when recorded', a
     assert.equal(typeof method.label, 'string');
   }
   const values = published.map(method => method.value);
-  for (const expected of ['cash', 'card', 'credit_card', 'mobile_wallet', 'mobile_money', 'upi', 'bank_transfer', 'cheque']) {
+  for (const expected of ['cash', 'card', 'bank_transfer', 'insurance', 'other']) {
     assert.ok(values.includes(expected), `expected "${expected}" to be an available payment method`);
   }
   assert.equal(new Set(values).size, values.length, 'payment method values must be unique');
+  assert.ok(!values.includes('mobile_money'), 'mobile money must no longer be offered as a payment method');
 
   const patient = await request(app)
     .post('/api/patients')
@@ -386,22 +371,22 @@ test('payment methods are published to the client and accepted when recorded', a
       patient_id: patient.body.patient.id,
       items: [{ description: 'Payment method test', category: 'other', quantity: 1, unit_price: 100 }],
       tax: 0,
-      payment_method: 'upi',
+      payment_method: 'other',
     })
     .expect(201);
-  assert.equal(bill.body.payment_method, 'upi');
+  assert.equal(bill.body.payment_method, 'other');
 
   // A newly added method must be usable for both partial and full settlement.
   const partial = await request(app)
     .post(`/api/billing/${bill.body.id}/payments`)
     .set('Authorization', `Bearer ${adminToken}`)
-    .send({ amount: 40, payment_method: 'mobile_wallet', transaction_reference: `wallet-${Date.now()}` })
+    .send({ amount: 40, payment_method: 'card', transaction_reference: `card-${Date.now()}` })
     .expect(201);
   assert.equal(partial.body.bill.payment_status, 'partial');
   const settled = await request(app)
     .post(`/api/billing/${bill.body.id}/payments`)
     .set('Authorization', `Bearer ${adminToken}`)
-    .send({ amount: 60, payment_method: 'cheque' })
+    .send({ amount: 60, payment_method: 'card' })
     .expect(201);
   assert.equal(settled.body.bill.payment_status, 'paid');
   assert.equal(settled.body.bill.paid_amount, 100);
@@ -428,622 +413,34 @@ test('payment methods are published to the client and accepted when recorded', a
   );
 });
 
-test('mobile money publishes a signed-in config for the payment form', async () => {
-  const token = await login();
-  const config = await request(app)
-    .get('/api/billing/mobile-money/config')
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(config.body.enabled, true);
-  assert.equal(config.body.provider, 'mock');
-  assert.ok(Array.isArray(config.body.networks) && config.body.networks.length > 0);
-  for (const network of config.body.networks) {
-    assert.equal(typeof network.value, 'string');
-    assert.equal(typeof network.label, 'string');
-  }
-  // No credential may ever be published to the browser.
-  const serialized = JSON.stringify(config.body);
-  assert.ok(!/secret/i.test(serialized), 'the mobile money config must not expose a secret');
-});
-
-test('an unapproved mobile money charge does not settle the bill, and the provider does', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 100);
-  assert.equal(bill.net_amount, 100);
-
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(202);
-  assert.equal(initiated.body.payment.status, 'pending');
-
-  // The provider must actually have been asked to charge the right number and
-  // network, in the right currency and for the right amount. Asserting the
-  // response alone would pass even if those fields never left the server.
-  const charge = getMockCharge(initiated.body.payment.payment_number);
-  assert.ok(charge, 'the provider was never asked to send a prompt');
-  assert.equal(charge.phone, '0551234567');
-  assert.equal(charge.network, 'mtn');
-  assert.equal(charge.email, 'patient@example.com');
-  assert.equal(charge.amount, 10000, 'the charge must be sent in the minor currency unit');
-  assert.equal(charge.currency, 'NGN');
-
-  // The patient has not entered their PIN yet, so the money has not moved.
-  // This is the assertion the whole feature rests on: a pending charge must
-  // not make the hospital believe it is paid.
-  const midway = await request(app)
-    .get(`/api/billing/${bill.id}`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(midway.body.paid_amount, 0);
-  assert.equal(midway.body.payment_status, 'pending');
-  const pendingRow = midway.body.payments.find(p => p.payment_number === initiated.body.payment.payment_number);
-  assert.equal(pendingRow.status, 'pending');
-
-  // The customer approves on their handset; the provider says so.
-  settleMockCharge(initiated.body.payment.payment_number, { success: true });
-  const settled = await signedWebhook({
-    event: 'charge.success',
-    data: { reference: initiated.body.payment.payment_number, status: 'success', amount: 10000, currency: 'NGN' },
-  }).expect(200);
-  assert.equal(settled.body.handled, true);
-  assert.equal(settled.body.status, 'completed');
-
-  const afterWebhook = await request(app)
-    .get(`/api/billing/${bill.id}`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(afterWebhook.body.paid_amount, 100);
-  assert.equal(afterWebhook.body.payment_status, 'paid');
-  const settledRow = afterWebhook.body.payments.find(p => p.payment_number === initiated.body.payment.payment_number);
-  assert.equal(settledRow.status, 'completed');
-  assert.ok(settledRow.completed_at, 'a settled charge must record when it completed');
-  assert.equal(settledRow.failure_reason, null);
-});
-
-test('a redelivered mobile money webhook does not double count the payment', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 50);
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0271234567', network: 'atl', email: 'patient@example.com' })
-    .expect(202);
-  const reference = initiated.body.payment.payment_number;
-
-  settleMockCharge(reference, { success: true });
-  const payload = { event: 'charge.success', data: { reference, status: 'success', amount: 5000, currency: 'NGN' } };
-  await signedWebhook(payload).expect(200);
-  // Providers retry until they get a 2xx, so the same delivery will arrive again.
-  const replay = await signedWebhook(payload).expect(200);
-  assert.equal(replay.body.replay, true);
-
-  const afterReplay = await request(app)
-    .get(`/api/billing/${bill.id}`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(afterReplay.body.paid_amount, 50, 'a replayed webhook must not add a second payment');
-  assert.equal(afterReplay.body.payment_status, 'paid');
-});
-
-test('a declined mobile money charge leaves the bill unpaid and records why', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 75);
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0771234567', network: 'vod', email: 'patient@example.com' })
-    .expect(202);
-  const reference = initiated.body.payment.payment_number;
-
-  settleMockCharge(reference, { success: false, reason: 'Insufficient balance' });
-  // Staff notice the prompt was declined and ask the provider directly.
-  const synced = await request(app)
-    .get(`/api/billing/mobile-money/payments/${initiated.body.payment.id}?sync=1`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(synced.body.payment.status, 'failed');
-  assert.equal(synced.body.synced, true);
-
-  const afterFailure = await request(app)
-    .get(`/api/billing/${bill.id}`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(afterFailure.body.paid_amount, 0, 'a failed charge must not settle the bill');
-  assert.equal(afterFailure.body.payment_status, 'pending');
-  const failedRow = afterFailure.body.payments.find(p => p.payment_number === reference);
-  assert.equal(failedRow.failure_reason, 'Insufficient balance');
-
-  // Having failed, the balance is still fully outstanding and still chargeable.
-  const retry = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0771234567', network: 'vod', email: 'patient@example.com' })
-    .expect(202);
-  assert.equal(retry.body.payment.status, 'pending');
-});
-
-test('mobile money rejects partial amounts, unknown networks, and duplicate in-flight requests', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 120);
-
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ amount: 50, phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(400);
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'paypal', email: 'patient@example.com' })
-    .expect(400);
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: 'abc', network: 'mtn', email: 'patient@example.com' })
-    .expect(400);
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'mtn', email: 'not-an-email' })
-    .expect(400);
-
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(202);
-  // A second tap would send a second prompt for a balance already in flight,
-  // which a patient approving twice would turn into an overpayment.
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(409);
-
-  // Cancelling frees the balance up again.
-  const cancelled = await request(app)
-    .post(`/api/billing/mobile-money/payments/${initiated.body.payment.id}/cancel`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  assert.equal(cancelled.body.payment.status, 'cancelled');
-  await request(app)
-    .post(`/api/billing/mobile-money/payments/${initiated.body.payment.id}/cancel`)
-    .set('Authorization', `Bearer ${token}`)
-    .expect(409);
-  await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'mtn', email: 'patient@example.com' })
-    .expect(202);
-});
-
-test('mobile money webhooks without a valid signature are refused', async () => {
-  const payload = JSON.stringify({
-    event: 'charge.success',
-    data: { reference: 'PAY-NOT-REAL', status: 'success', amount: 100, currency: 'NGN' },
-  });
-  await request(app)
-    .post('/api/billing/mobile-money/webhook')
-    .set('Content-Type', 'application/json')
-    .set('x-paystack-signature', 'deadbeef')
-    .send(payload)
-    .expect(401);
-  await request(app)
-    .post('/api/billing/mobile-money/webhook')
-    .set('Content-Type', 'application/json')
-    .send(payload)
-    .expect(401);
-  // A correctly signed callback for a reference this hospital never issued is
-  // acknowledged so the provider stops retrying, but settles nothing.
-  const unknown = await signedWebhook(JSON.parse(payload)).expect(200);
-  assert.equal(unknown.body.handled, false);
-  assert.equal(unknown.body.reason, 'unknown reference');
-});
-
-test('a pending mobile money charge cannot be refunded', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 30);
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0271234567', network: 'atl', email: 'patient@example.com' })
-    .expect(202);
-  const response = await request(app)
-    .post(`/api/billing/payments/${initiated.body.payment.id}/refund`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ reason: 'Attempting to refund an unapproved charge' })
-    .expect(409);
-  assert.match(response.body.message, /nothing to refund/i);
-});
-
-test('a settled mobile money charge is refundable like any other payment', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 40);
-  const initiated = await request(app)
-    .post(`/api/billing/${bill.id}/mobile-money`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ phone: '0551234567', network: 'vod', email: 'patient@example.com' })
-    .expect(202);
-  const reference = initiated.body.payment.payment_number;
-  settleMockCharge(reference, { success: true });
-  await signedWebhook({ event: 'charge.success', data: { reference, status: 'success', amount: 4000, currency: 'NGN' } }).expect(200);
-
-  // The default refund method follows the money back out the way it came in.
-  const refund = await request(app)
-    .post(`/api/billing/payments/${initiated.body.payment.id}/refund`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ reason: 'Service not rendered' })
-    .expect(201);
-  assert.equal(refund.body.refund.payment_method, 'mobile_money');
-  assert.equal(refund.body.bill.paid_amount, 0);
-  assert.equal(refund.body.bill.payment_status, 'pending');
-});
-
-test('a patient can start and track a mobile money payment from the portal', async () => {
-  const adminToken = await login();
-  const unique = `portal-mm-${Date.now()}@example.com`;
-  const created = await request(app)
-    .post('/api/patients')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({
-      first_name: 'Portal',
-      last_name: 'MobileMoney',
-      date_of_birth: '1988-07-07',
-      gender: 'male',
-      email: unique,
-      phone: '0551234567',
-    })
-    .expect(201);
-  const patientId = created.body.patient.id;
-  const bill = await request(app)
-    .post('/api/billing')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({
-      patient_id: patientId,
-      items: [{ description: 'Portal mobile money', category: 'other', quantity: 1, unit_price: 60 }],
-      tax: 0,
-    })
-    .expect(201);
-
-  const portalLogin = await request(app)
-    .post('/api/portal/login')
-    .send({ identifier: unique, portal_pin: created.body.plain_pin })
-    .expect(200);
-  const auth = { Authorization: `Bearer ${portalLogin.body.token}` };
-
-  // A request without a phone number cannot be sent, and is not a 500.
-  await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set(auth)
-    .send({ payment_method: 'mobile_money', network: 'mtn', request_id: 'portal-mm-missing-phone' })
-    .expect(400);
-
-  const requestId = `portal-mm-${Date.now()}`;
-  const initiated = await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set(auth)
-    .send({ payment_method: 'mobile_money', phone: '0551234567', network: 'mtn', request_id: requestId })
-    .expect(202);
-  assert.equal(initiated.body.replay, false);
-  assert.equal(initiated.body.status, 'pending');
-  assert.equal(initiated.body.amount, 60);
-  assert.equal(initiated.body.balance_remaining, 60, 'the bill is not settled until the customer approves');
-
-  // Resubmitting the same request id returns the charge in flight rather than
-  // opening a second one.
-  const resubmit = await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set(auth)
-    .send({ payment_method: 'mobile_money', phone: '0551234567', network: 'mtn', request_id: requestId })
-    .expect(200);
-  assert.equal(resubmit.body.replay, true);
-
-  const [pendingRows] = await pool.query(
-    'SELECT transaction_reference, status FROM payments WHERE transaction_reference = ?',
-    [`portal-mm:${requestId}`]
-  );
-  assert.equal(pendingRows.length, 1, 'the resubmitted request must not have opened a second charge');
-  assert.equal(pendingRows[0].status, 'pending');
-
-  settleMockCharge(`portal-mm:${requestId}`, { success: true });
-  const status = await request(app)
-    .get(`/api/portal/bills/${bill.body.id}/mobile-money/${initiated.body.payment_id}?sync=1`)
-    .set(auth)
-    .expect(200);
-  assert.equal(status.body.status, 'completed');
-  assert.equal(status.body.synced, true);
-
-  const bills = await request(app).get('/api/portal/bills').set(auth).expect(200);
-  const settledBill = bills.body.bills.find(row => row.id === bill.body.id);
-  assert.equal(settledBill.paid_amount, 60);
-  assert.equal(settledBill.payment_status, 'paid');
-
-  // A charge belonging to another bill must not be readable through this one.
-  const otherBill = await createBillWithBalance(adminToken, 10, patientId);
-  await request(app)
-    .get(`/api/portal/bills/${otherBill.id}/mobile-money/${initiated.body.payment_id}`)
-    .set(auth)
-    .expect(404);
-});
-
-test('mobile money is unavailable unless a provider is configured, and never mocked in production', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 20);
-  const charge = { phone: '0551234567', network: 'mtn', email: 'patient@example.com' };
-
-  const enabled = process.env.MOBILE_MONEY_ENABLED;
-  const mock = process.env.MOBILE_MONEY_MOCK;
-  const nodeEnv = process.env.NODE_ENV;
-  try {
-    // Switched off: the form is not advertised and the endpoint refuses.
-    delete process.env.MOBILE_MONEY_ENABLED;
-    const config = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(config.body.enabled, false);
-    assert.deepEqual(config.body.networks, []);
-
-    await request(app)
-      .post(`/api/billing/${bill.id}/mobile-money`)
-      .set('Authorization', `Bearer ${token}`)
-      .send(charge)
-      .expect(503);
-    // A disabled rail must not have left a pending charge behind.
-    const [rows] = await pool.query('SELECT COUNT(*) AS count FROM payments WHERE bill_id = ?', [bill.id]);
-    assert.equal(rows[0].count, 0);
-
-    // Mocking is a development affordance. In production it is refused even
-    // when it is explicitly selected, because a simulated charge that settles
-    // a real bill is a revenue hole rather than a feature.
-    process.env.MOBILE_MONEY_ENABLED = 'true';
-    process.env.MOBILE_MONEY_MOCK = 'true';
-    process.env.NODE_ENV = 'production';
-    const productionConfig = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(productionConfig.body.enabled, false);
-    await request(app)
-      .post(`/api/billing/${bill.id}/mobile-money`)
-      .set('Authorization', `Bearer ${token}`)
-      .send(charge)
-      .expect(503);
-  } finally {
-    process.env.NODE_ENV = nodeEnv;
-    if (enabled === undefined) delete process.env.MOBILE_MONEY_ENABLED;
-    else process.env.MOBILE_MONEY_ENABLED = enabled;
-    if (mock === undefined) delete process.env.MOBILE_MONEY_MOCK;
-    else process.env.MOBILE_MONEY_MOCK = mock;
-  }
-});
-
-test('only networks the configured market can actually charge are offered', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 45);
-  const key = process.env.PAYSTACK_SECRET_KEY;
-  const currency = process.env.PAYSTACK_CURRENCY;
-  const enabled = process.env.MOBILE_MONEY_ENABLED;
-  const mock = process.env.MOBILE_MONEY_MOCK;
-  const nodeEnv = process.env.NODE_ENV;
-  try {
-    // Real provider, no mock, so the market drives the network list.
-    process.env.NODE_ENV = 'production';
-    process.env.MOBILE_MONEY_ENABLED = 'true';
-    process.env.MOBILE_MONEY_MOCK = 'false';
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_fake_key_for_coverage_checks';
-
-    // Ghana: MTN, AirtelTigo and Telecel are the documented chargeable codes.
-    process.env.PAYSTACK_CURRENCY = 'GHS';
-    const ghana = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(ghana.body.enabled, true);
-    assert.equal(ghana.body.market, 'ghana');
-    assert.deepEqual(ghana.body.networks.map(n => n.value), ['mtn', 'atl', 'vod']);
-    assert.equal(ghana.body.reason, null);
-
-    // The market follows the currency, so a deployment only has to set the
-    // currency it already bills in.
-    process.env.PAYSTACK_CURRENCY = 'KES';
-    const kenya = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(kenya.body.market, 'kenya');
-    assert.deepEqual(kenya.body.networks.map(n => n.value), ['mpesa', 'atl']);
-
-    // Rwanda: Paystack is licensed there but does not sell the mobile money
-    // channel, so the rail must stay off and say so rather than advertising
-    // MTN or Airtel and failing on the first real charge.
-    process.env.PAYSTACK_CURRENCY = 'RWF';
-    const rwanda = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(rwanda.body.enabled, false);
-    assert.deepEqual(rwanda.body.networks, []);
-    assert.match(rwanda.body.reason, /does not offer the mobile money channel in rwanda/i);
-
-    const refused = await request(app)
-      .post(`/api/billing/${bill.id}/mobile-money`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ phone: '0781234567', network: 'mtn', email: 'patient@example.com' })
-      .expect(503);
-    assert.match(refused.body.message, /mobile money channel in rwanda/i);
-    const [rows] = await pool.query('SELECT COUNT(*) AS count FROM payments WHERE bill_id = ?', [bill.id]);
-    assert.equal(rows[0].count, 0, 'a refused charge must not leave a pending row behind');
-
-    // A currency Paystack has no mobile money market for is a configuration
-    // error, and is reported as one instead of silently offering nothing.
-    process.env.PAYSTACK_CURRENCY = 'ZAR';
-    const unknown = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(unknown.body.enabled, false);
-    assert.match(unknown.body.reason, /not recognised/i);
-  } finally {
-    process.env.NODE_ENV = nodeEnv;
-    if (key === undefined) delete process.env.PAYSTACK_SECRET_KEY; else process.env.PAYSTACK_SECRET_KEY = key;
-    if (currency === undefined) delete process.env.PAYSTACK_CURRENCY; else process.env.PAYSTACK_CURRENCY = currency;
-    if (enabled === undefined) delete process.env.MOBILE_MONEY_ENABLED; else process.env.MOBILE_MONEY_ENABLED = enabled;
-    if (mock === undefined) delete process.env.MOBILE_MONEY_MOCK; else process.env.MOBILE_MONEY_MOCK = mock;
-  }
-});
-
-test('Rwandan networks can be exercised locally, and the override cannot ship', async () => {
-  const token = await login();
-  const currency = process.env.PAYSTACK_CURRENCY;
-  const key = process.env.PAYSTACK_SECRET_KEY;
-  const enabled = process.env.MOBILE_MONEY_ENABLED;
-  const mock = process.env.MOBILE_MONEY_MOCK;
-  const nodeEnv = process.env.NODE_ENV;
-  const config = () => request(app)
-    .get('/api/billing/mobile-money/config')
-    .set('Authorization', `Bearer ${token}`)
-    .expect(200);
-  try {
-    process.env.MOBILE_MONEY_ENABLED = 'true';
-    process.env.MOBILE_MONEY_MOCK = 'false';
-    process.env.PAYSTACK_SECRET_KEY = 'sk_test_fake_key_for_coverage_checks';
-    process.env.PAYSTACK_CURRENCY = 'RWF';
-
-    // Outside production the operator can opt in, and MTN MoMo and Airtel Money
-    // are the networks a Rwandan build needs to see.
-    process.env.NODE_ENV = 'development';
-    process.env.PAYSTACK_ALLOW_UNSUPPORTED_MARKET = 'true';
-    const local = await config();
-    assert.equal(local.body.enabled, true);
-    assert.equal(local.body.market, 'rwanda');
-    assert.equal(local.body.currency, 'RWF');
-    assert.deepEqual(local.body.networks.map(n => n.value), ['mtn', 'atl']);
-    assert.match(local.body.networks[0].label, /MTN MoMo/);
-    assert.match(local.body.networks[1].label, /Airtel Money/);
-
-    // The same flag in production is refused, exactly like the mock. This is the
-    // whole point: a Rwandan build must not be able to advertise a channel that
-    // cannot take the money.
-    process.env.NODE_ENV = 'production';
-    const production = await config();
-    assert.equal(production.body.enabled, false);
-    assert.deepEqual(production.body.networks, []);
-    assert.match(production.body.reason, /does not offer the mobile money channel in rwanda/i);
-
-    // And with the flag off entirely, the default is still off.
-    delete process.env.PAYSTACK_ALLOW_UNSUPPORTED_MARKET;
-    const off = await config();
-    assert.equal(off.body.enabled, false);
-    assert.deepEqual(off.body.networks, []);
-  } finally {
-    process.env.NODE_ENV = nodeEnv;
-    delete process.env.PAYSTACK_ALLOW_UNSUPPORTED_MARKET;
-    if (key === undefined) delete process.env.PAYSTACK_SECRET_KEY; else process.env.PAYSTACK_SECRET_KEY = key;
-    if (currency === undefined) delete process.env.PAYSTACK_CURRENCY; else process.env.PAYSTACK_CURRENCY = currency;
-    if (enabled === undefined) delete process.env.MOBILE_MONEY_ENABLED; else process.env.MOBILE_MONEY_ENABLED = enabled;
-    if (mock === undefined) delete process.env.MOBILE_MONEY_MOCK; else process.env.MOBILE_MONEY_MOCK = mock;
-  }
-});
-
-test('selecting a provider this build has no adapter for is reported, not silently ignored', async () => {
-  const token = await login();
-  const provider = process.env.MOBILE_MONEY_PROVIDER;
-  try {
-    // Mukuru is the provider a Rwandan deployment needs, but no adapter is
-    // built for it yet. The configuration must say so plainly rather than
-    // looking like a missing key, so nobody ships believing the rail works.
-    process.env.MOBILE_MONEY_PROVIDER = 'mukuru';
-    const config = await request(app)
-      .get('/api/billing/mobile-money/config')
-      .set('Authorization', `Bearer ${token}`)
-      .expect(200);
-    assert.equal(config.body.enabled, false);
-    assert.match(config.body.reason, /"mukuru" is not a provider this build can use/i);
-  } finally {
-    if (provider === undefined) delete process.env.MOBILE_MONEY_PROVIDER;
-    else process.env.MOBILE_MONEY_PROVIDER = provider;
-  }
-});
-
-test('assisted mobile money is recorded from a confirmation code, with no provider needed', async () => {
+test('mobile money is no longer offered, and the API refuses it', async () => {
   const token = await login();
   const bill = await createBillWithBalance(token, 90);
 
-  // The confirmation code is the only evidence the money moved, so it is not
-  // optional. Without it a reception slip would look identical to a patient
-  // who simply never paid.
-  const missingCode = await request(app)
-    .post(`/api/billing/${bill.id}/payments`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ amount: 90, payment_method: 'mobile_money' })
-    .expect(400);
-  assert.match(missingCode.body.message, /confirmation code is required/i);
-  await request(app)
-    .post(`/api/billing/${bill.id}/payments`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ amount: 90, payment_method: 'mobile_money', transaction_reference: 'MP' })
-    .expect(400);
-
-  // A partial transfer is allowed, exactly like any other payment method.
-  const partial = await request(app)
-    .post(`/api/billing/${bill.id}/payments`)
-    .set('Authorization', `Bearer ${token}`)
-    .send({ amount: 40, payment_method: 'mobile_money', transaction_reference: 'MP260716.1234.A45678' })
-    .expect(201);
-  assert.equal(partial.body.bill.payment_status, 'partial');
-  assert.equal(partial.body.bill.paid_amount, 40);
-
-  // Settled on the spot, because reception has already seen the money.
-  const detail = await request(app)
-    .get(`/api/billing/${bill.id}`)
+  const methods = await request(app)
+    .get('/api/billing/payment-methods')
     .set('Authorization', `Bearer ${token}`)
     .expect(200);
-  const recorded = detail.body.payments.find(p => p.transaction_reference === 'MP260716.1234.A45678');
-  assert.equal(recorded.status, 'completed');
-  assert.match(recorded.notes, /assisted mobile money/i);
-  assert.ok(recorded.completed_at, 'an assisted payment records when it was taken');
-  assert.equal(recorded.provider, null, 'an assisted payment has no provider behind it');
+  const values = methods.body.payment_methods.map(method => method.value);
+  assert.ok(!values.includes('mobile_money'), 'mobile money must not be offered');
 
-  const settled = await request(app)
+  // Rejecting it at the validator keeps historic rows readable in the database
+  // without letting new ones in.
+  const refused = await request(app)
     .post(`/api/billing/${bill.id}/payments`)
     .set('Authorization', `Bearer ${token}`)
-    .send({ amount: 50, payment_method: 'mobile_money', transaction_reference: 'MP260716.9999.B11111' })
-    .expect(201);
-  assert.equal(settled.body.bill.payment_status, 'paid');
+    .send({ amount: 90, payment_method: 'mobile_money', transaction_reference: 'MP260716.1234.A45678' })
+    .expect(400);
+  assert.match(refused.body.message, /invalid payment method/i);
 
-  // It is auditable as a distinct action, so a disputed payment is traceable
-  // to the member of staff who entered it.
-  const [auditRows] = await pool.query(
-    "SELECT COUNT(*) AS count FROM audit_log WHERE action = 'billing.mobile_money.assisted'"
+  const [rows] = await pool.query(
+    "SELECT COUNT(*) AS count FROM payments WHERE payment_method = 'mobile_money' AND bill_id = ?",
+    [bill.id]
   );
-  assert.ok(auditRows[0].count >= 2, 'assisted payments must be recorded under their own audit action');
+  assert.equal(rows[0].count, 0, 'no mobile money payment may be recorded');
 });
 
-test('assisted mobile money still works when the automated rail is switched off', async () => {
-  const token = await login();
-  const bill = await createBillWithBalance(token, 15);
-  const enabled = process.env.MOBILE_MONEY_ENABLED;
-  try {
-    // Recording a transfer the patient already made needs no provider, so the
-    // feature switch must not break the way hospitals take MoMo today. Only the
-    // automated request flow depends on a provider being configured.
-    delete process.env.MOBILE_MONEY_ENABLED;
-    const recorded = await request(app)
-      .post(`/api/billing/${bill.id}/payments`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ amount: 15, payment_method: 'mobile_money', transaction_reference: 'MP260716.5555.C22222' })
-      .expect(201);
-    assert.equal(recorded.body.bill.payment_status, 'paid');
-  } finally {
-    if (enabled === undefined) delete process.env.MOBILE_MONEY_ENABLED;
-    else process.env.MOBILE_MONEY_ENABLED = enabled;
-  }
-});
-
-test('portal payments are idempotent and PIN resets revoke existing sessions', async () => {
+test('portal PIN resets revoke existing sessions', async () => {
   const adminToken = await login();
   const unique = `${Date.now()}@example.com`;
   const createdPatient = await request(app)
@@ -1057,98 +454,12 @@ test('portal payments are idempotent and PIN resets revoke existing sessions', a
       email: unique,
     })
     .expect(201);
-  const bill = await request(app)
-    .post('/api/billing')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({
-      patient_id: createdPatient.body.patient.id,
-      items: [{ description: 'Portal test', category: 'other', quantity: 1, unit_price: 25 }],
-      tax: 0,
-      payment_method: 'cash',
-    })
-    .expect(201);
-
   assert.equal(createdPatient.body.patient.portal_pin_provisioned, true);
   const originalPortalPin = createdPatient.body.plain_pin;
   const portalLogin = await request(app)
     .post('/api/portal/login')
     .send({ identifier: unique, portal_pin: originalPortalPin })
     .expect(200);
-
-  const originalNodeEnv = process.env.NODE_ENV;
-  try {
-    process.env.NODE_ENV = 'staging';
-    const unavailable = await request(app)
-      .post(`/api/portal/bills/${bill.body.id}/pay`)
-      .set('Authorization', `Bearer ${portalLogin.body.token}`)
-      .send({ amount: 1, payment_method: 'card', request_id: 'staging-payment-test' })
-      .expect(503);
-    assert.match(unavailable.body.message, /not enabled/i);
-  } finally {
-    process.env.NODE_ENV = originalNodeEnv;
-  }
-
-  await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 0, payment_method: 'card', request_id: 'zero-payment-test' })
-    .expect(400);
-  await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 1, payment_method: 'card', request_id: '   ' })
-    .expect(400);
-  const missingRequestId = await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 1, payment_method: 'card' })
-    .expect(400);
-  assert.match(missingRequestId.body.message, /request_id is required/i);
-
-  const paymentRequestId = `portal-payment-${Date.now()}`;
-  const payment = await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 5, payment_method: 'card', request_id: paymentRequestId })
-    .expect(200);
-  assert.equal(payment.body.replay, false);
-  const replay = await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 5, payment_method: 'card', request_id: paymentRequestId })
-    .expect(200);
-  assert.equal(replay.body.replay, true);
-  await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 6, payment_method: 'card', request_id: paymentRequestId })
-    .expect(409);
-  await request(app)
-    .post(`/api/portal/bills/${bill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 5, payment_method: 'cash', request_id: paymentRequestId })
-    .expect(409);
-  const [storedPayments] = await pool.query(
-    'SELECT COUNT(*) AS count FROM payments WHERE transaction_reference = ?',
-    [`portal:${paymentRequestId}`]
-  );
-  assert.equal(storedPayments[0].count, 1);
-
-  const secondBill = await request(app)
-    .post('/api/billing')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({
-      patient_id: createdPatient.body.patient.id,
-      items: [{ description: 'Second portal test', category: 'other', quantity: 1, unit_price: 25 }],
-      tax: 0,
-      payment_method: 'cash',
-    })
-    .expect(201);
-  await request(app)
-    .post(`/api/portal/bills/${secondBill.body.id}/pay`)
-    .set('Authorization', `Bearer ${portalLogin.body.token}`)
-    .send({ amount: 1, payment_method: 'card', request_id: paymentRequestId })
-    .expect(409);
 
   const resetPin = await request(app)
     .post(`/api/patients/${createdPatient.body.patient.id}/portal-pin`)

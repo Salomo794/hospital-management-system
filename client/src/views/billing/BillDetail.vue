@@ -141,111 +141,25 @@
               <div class="form-group">
                 <label>Payment Method *</label>
                 <select v-model="paymentForm.payment_method" required>
-                  <option v-for="method in staffPaymentMethods" :key="method.value" :value="method.value">
+                  <option v-for="method in paymentMethods" :key="method.value" :value="method.value">
                     {{ method.label }}
                   </option>
                 </select>
               </div>
-              <div class="form-group" v-if="paymentForm.payment_method === MOBILE_MONEY_METHOD">
-                <!-- Two ways to take mobile money. Assisted needs nothing but a
-                     confirmation code; the request flow needs a provider and is
-                     only offered when one is configured. -->
-                <div class="notice">
-                  <template v-if="mobileMoneyConfig.enabled">
-                    Send the request to the patient's phone and they approve it there,
-                    or record a transfer they have already made.
-                  </template>
-                  <template v-else>
-                    Record a transfer the patient has already made to the hospital's
-                    mobile money number. Enter the confirmation code from their phone.
-                  </template>
-                </div>
-                <div class="form-group" v-if="mobileMoneyConfig.enabled">
-                  <label class="radio-label">
-                    <input type="radio" v-model="mobileMoneyMode" value="request" />
-                    Send request to their phone
-                  </label>
-                  <label class="radio-label">
-                    <input type="radio" v-model="mobileMoneyMode" value="assisted" />
-                    They already transferred
-                  </label>
-                </div>
-                <template v-if="mobileMoneyMode === 'request' && mobileMoneyConfig.enabled">
-                  <div class="form-group">
-                    <label>Patient Mobile Money Number *</label>
-                    <input v-model.trim="mobileMoneyForm.phone" placeholder="e.g. 0781234567" />
-                  </div>
-                  <div class="form-group">
-                    <label>Network *</label>
-                    <select v-model="mobileMoneyForm.network">
-                      <option value="" disabled>Select network</option>
-                      <option v-for="network in mobileMoneyConfig.networks" :key="network.value" :value="network.value">
-                        {{ network.label }}
-                      </option>
-                    </select>
-                  </div>
-                </template>
-                <div class="form-group">
-                  <label>{{ mobileMoneyMode === 'request' && mobileMoneyConfig.enabled ? 'Email for receipt (optional)' : 'Confirmation Code *' }}</label>
-                  <input
-                    v-if="mobileMoneyMode === 'request' && mobileMoneyConfig.enabled"
-                    v-model.trim="mobileMoneyForm.email"
-                    type="email"
-                    :placeholder="bill.patient_email || 'Receipt address'"
-                  />
-                  <input
-                    v-else
-                    v-model.trim="paymentForm.transaction_reference"
-                    placeholder="e.g. MP260716.1234.A45678"
-                    required
-                  />
-                  <small class="text-muted" v-if="!(mobileMoneyMode === 'request' && mobileMoneyConfig.enabled)">
-                    This is the code the patient received on their phone. It is the
-                    only proof the money arrived, so it is required.
-                  </small>
-                </div>
-              </div>
-              <div class="form-group" v-else>
-                <label>Transaction Reference</label>
-                <input v-model="paymentForm.transaction_reference" />
+              <div class="form-group">
+              <label>Transaction Reference</label>
+                <input
+                  v-model.trim="paymentForm.transaction_reference"
+                  placeholder="Receipt, terminal, or confirmation reference"
+                />
               </div>
               <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" @click="showPaymentModal = false">Cancel</button>
                 <button type="submit" class="btn btn-success" :disabled="recordingPayment">
-                  {{ recordingPayment ? 'Saving...' : submitLabel }}
+                  {{ recordingPayment ? 'Saving...' : 'Record Payment' }}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- Pending mobile money charge: shown while the patient approves -->
-      <div class="modal-overlay" v-if="pendingCharge">
-        <div class="modal">
-          <div class="modal-header">
-            <h3>Awaiting Patient Approval</h3>
-            <button class="modal-close" @click="dismissPending">&times;</button>
-          </div>
-          <div class="modal-body">
-            <div class="notice">
-              {{ formatCurrency(pendingCharge.amount) }} was sent to
-              <strong>{{ mobileMoneyConfig.networks.find(n => n.value === pendingCharge.network)?.label || pendingCharge.network }}</strong>
-              number ending <strong>{{ pendingCharge.phone_tail }}</strong>.
-              The patient must approve the prompt on their phone. This bill is
-              <strong>not</strong> paid until that happens.
-            </div>
-            <div class="info-row"><label>Request:</label><span>{{ pendingCharge.payment_number }}</span></div>
-            <div class="info-row"><label>Status:</label><span>{{ pendingCharge.status }}</span></div>
-            <div class="info-row" v-if="pendingCharge.failure_reason">
-              <label>Reason:</label><span class="text-danger">{{ pendingCharge.failure_reason }}</span>
-            </div>
-            <div class="modal-footer">
-              <button type="button" class="btn btn-secondary" @click="checkPendingCharge(false)">Check again</button>
-              <button type="button" class="btn btn-primary" :disabled="checkingPending" @click="checkPendingCharge(true)">
-                {{ checkingPending ? 'Checking...' : 'Patient says they approved' }}
-              </button>
-            </div>
           </div>
         </div>
       </div>
@@ -314,7 +228,7 @@ import { useToast } from '../../store/toast'
 import { formatDate, formatDateTime, formatCurrency, getStatusColor } from '../../utils/helpers'
 import { CLAIM_STATUS_BADGES } from '../../utils/insurance'
 import { useI18n } from '../../i18n'
-import { fetchPaymentMethods, fetchMobileMoneyConfig, paymentMethodLabel, MOBILE_MONEY_METHOD, disabledMobileMoney } from '../../utils/paymentMethods'
+import { fetchPaymentMethods, paymentMethodLabel } from '../../utils/paymentMethods'
 
 export default {
   components: { AppIcon },
@@ -334,11 +248,6 @@ export default {
     const processingRefund = ref(false)
     const refundTarget = ref(null)
     const refundForm = ref({ amount: 0, reason: '' })
-    const mobileMoneyConfig = ref(disabledMobileMoney)
-    const mobileMoneyForm = ref({ phone: '', network: '', email: '' })
-    const mobileMoneyMode = ref('assisted')
-    const pendingCharge = ref(null)
-    const checkingPending = ref(false)
     // On an insured bill the desk only collects the patient's share; the
     // insurer's share is settled through its claim.
     const isInsured = computed(() => !!bill.value?.insurer_id && Number(bill.value?.insurance_claim_amount) > 0)
@@ -350,32 +259,6 @@ export default {
     })
     const claimLabel = status => t(`insurance.status.${status}`)
     const claimBadge = status => CLAIM_STATUS_BADGES[status] || 'badge-secondary'
-
-    // The button has to say what pressing it actually does. "Send Request"
-    // leaves the bill unpaid, "Record Payment" settles it now, and mixing the
-    // two up at a counter is how patients get told they have paid when they
-    // have not.
-    const submitLabel = computed(() => {
-      if (usesMobileMoneyRequest()) return 'Send Request'
-      return 'Record Payment'
-    })
-
-    // Mobile money is always offered. Without a configured provider it records
-    // an assisted payment: the patient transferred to the hospital's MoMo
-    // number and reception enters the confirmation code. With a provider the
-    // request can instead be pushed to the patient's phone. Hiding the method
-    // until a provider exists would leave the hospital unable to take the most
-    // common payment in the country.
-    const staffPaymentMethods = computed(() => paymentMethods.value)
-
-    const loadPaymentMethods = async () => {
-      const [methods, mobileMoney] = await Promise.all([
-        fetchPaymentMethods(),
-        fetchMobileMoneyConfig()
-      ])
-      paymentMethods.value = methods
-      mobileMoneyConfig.value = mobileMoney
-    }
 
     const loadBill = async () => {
       loading.value = true
@@ -398,70 +281,13 @@ export default {
         payment_method: 'cash',
         transaction_reference: ''
       }
-      // Prefill what the hospital already knows about the patient so reception
-      // is not retyping a number that is on file.
-      mobileMoneyForm.value = {
-        phone: bill.value?.patient_phone || '',
-        network: '',
-        email: bill.value?.patient_email || ''
-      }
-      // Assisted is the default: it needs no provider, so it is the option that
-      // always works.
-      mobileMoneyMode.value = 'assisted'
       showPaymentModal.value = true
     }
 
-    const usesMobileMoneyRequest = () => (
-      paymentForm.value.payment_method === MOBILE_MONEY_METHOD
-      && mobileMoneyConfig.value.enabled
-      && mobileMoneyMode.value === 'request'
-    )
-
-    const requestMobileMoney = async () => {
-      const { phone, network } = mobileMoneyForm.value
-      if (!phone || !network) {
-        toast.warning('A mobile money number and network are required.')
-        return
-      }
-      recordingPayment.value = true
-      try {
-        const { data } = await axios.post(`/api/billing/${route.params.id}/mobile-money`, {
-          phone,
-          network,
-          email: mobileMoneyForm.value.email || undefined
-        })
-        showPaymentModal.value = false
-        pendingCharge.value = {
-          id: data.payment.id,
-          payment_number: data.payment.payment_number,
-          amount: data.payment.amount,
-          network,
-          phone_tail: String(phone).slice(-4),
-          status: data.payment.status
-        }
-        toast.info(data.message || 'Request sent. Waiting for the patient to approve.')
-        loadBill()
-      } catch (e) {
-        toast.error(e.response?.data?.message || 'Could not send the mobile money request')
-      } finally {
-        recordingPayment.value = false
-      }
-    }
-
     const recordPayment = async () => {
-      if (usesMobileMoneyRequest()) {
-        await requestMobileMoney()
-        return
-      }
       const amount = Number(paymentForm.value.amount)
       if (!Number.isFinite(amount) || amount <= 0 || amount > outstandingBalance.value) {
         toast.warning('Enter a positive amount within the outstanding balance.')
-        return
-      }
-      // Assisted mobile money is recorded as settled money the moment reception
-      // saves it, so the confirmation code is checked here rather than after.
-      if (paymentForm.value.payment_method === MOBILE_MONEY_METHOD && paymentForm.value.transaction_reference.trim().length < 4) {
-        toast.warning('Enter the confirmation code from the patient\'s phone.')
         return
       }
       recordingPayment.value = true
@@ -478,44 +304,11 @@ export default {
       }
     }
 
-    // `sync` asks the provider directly. Webhooks are the normal path, so this
-    // exists for when a patient insists they approved and nothing has landed.
-    const checkPendingCharge = async (sync = false) => {
-      if (!pendingCharge.value) return
-      checkingPending.value = true
-      try {
-        const { data } = await axios.get(
-          `/api/billing/mobile-money/payments/${pendingCharge.value.id}${sync ? '?sync=1' : ''}`
-        )
-        pendingCharge.value = { ...pendingCharge.value, ...data.payment, status: data.payment.status }
-        if (data.payment.status === 'completed') {
-          toast.success(`Payment ${data.payment.payment_number} approved.`)
-          dismissPending()
-          loadBill()
-        } else if (data.payment.status === 'failed') {
-          toast.error(data.payment.failure_reason || 'The patient did not approve this payment.')
-          loadBill()
-        } else {
-          toast.info('Still waiting for the patient to approve on their phone.')
-        }
-      } catch (e) {
-        toast.error(e.response?.data?.message || 'Could not check this payment')
-      } finally {
-        checkingPending.value = false
-      }
-    }
-
-    const dismissPending = () => {
-      pendingCharge.value = null
-    }
-
     const printBill = () => {
       window.print()
     }
 
-    // Only settled money can be given back, and only what is left of it. A
-    // pending mobile money charge never reached the hospital, and a fully
-    // refunded payment has nothing left to reverse.
+    // Only settled money can be given back, and only what is left of it.
     const refundableFor = (payment) => {
       if (!payment) return 0
       if (payment.status && payment.status !== 'completed') return 0
@@ -565,14 +358,12 @@ export default {
 
     onMounted(() => {
       loadBill()
-      loadPaymentMethods()
+      fetchPaymentMethods().then(methods => { paymentMethods.value = methods })
     })
     watch(() => route.params.id, loadBill)
     return {
       bill, loading, error, showPaymentModal, recordingPayment, paymentForm, paymentMethods,
-      staffPaymentMethods, mobileMoneyConfig, mobileMoneyForm, mobileMoneyMode, pendingCharge, checkingPending,
-      isInsured, claimLabel, claimBadge, outstandingBalance, submitLabel, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel, t,
-      checkPendingCharge, dismissPending, MOBILE_MONEY_METHOD,
+      isInsured, claimLabel, claimBadge, outstandingBalance, loadBill, openPaymentModal, recordPayment, printBill, paymentMethodLabel, t,
       showRefundModal, processingRefund, refundTarget, refundForm,
       refundableFor, openRefundModal, closeRefundModal, submitRefund,
       formatDate, formatDateTime, formatCurrency, getStatusColor

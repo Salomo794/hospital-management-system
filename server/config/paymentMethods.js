@@ -5,27 +5,28 @@
 // CHECK constraint on the payments table, and the dropdowns in the client
 // (which reads the list from GET /api/billing/payment-methods).
 //
-// The order below is the order staff see in the dropdowns.
+// The order below is the order staff see in the cashier dropdowns.
 const PAYMENT_METHODS = [
   { value: 'cash', label: 'Cash' },
   { value: 'card', label: 'Card' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'insurance', label: 'Insurance' },
+  { value: 'other', label: 'Other' },
+];
+
+// Retired methods stay in the database constraint and keep their labels so
+// historical rows remain readable and rebuilds never discard them. They are
+// deliberately absent from PAYMENT_METHODS, so no route accepts a new one.
+const LEGACY_PAYMENT_METHODS = [
   { value: 'credit_card', label: 'Credit Card' },
   { value: 'mobile_wallet', label: 'Mobile Wallet' },
   { value: 'mobile_money', label: 'Mobile Money' },
   { value: 'upi', label: 'UPI / QR' },
   { value: 'online', label: 'Online' },
-  { value: 'bank_transfer', label: 'Bank Transfer' },
   { value: 'cheque', label: 'Cheque / Demand Draft' },
-  { value: 'insurance', label: 'Insurance' },
-  { value: 'other', label: 'Other' },
 ];
+const LEGACY_PAYMENT_METHOD_VALUES = LEGACY_PAYMENT_METHODS.map(method => method.value);
 
-// Mobile money is the one method that is not settled the moment staff press
-// save: the customer has to approve a prompt on their own handset first. Its
-// rows therefore start out 'pending' and only count towards a bill once the
-// provider confirms. Every other method is collected in hand, so it lands as
-// 'completed' immediately and this list is only consulted for those.
-const MOBILE_MONEY_METHOD = 'mobile_money';
 const PENDING_PAYMENT_STATUS = 'pending';
 const COMPLETED_PAYMENT_STATUS = 'completed';
 const PAYMENT_STATUSES = ['pending', 'completed', 'failed', 'cancelled'];
@@ -44,10 +45,16 @@ for (const method of PAYMENT_METHODS) {
 }
 
 const PAYMENT_METHOD_VALUES = PAYMENT_METHODS.map(method => method.value);
-const PAYMENT_METHOD_LABELS = new Map(PAYMENT_METHODS.map(method => [method.value, method.label]));
+const PAYMENT_METHOD_LABELS = new Map(
+  [...PAYMENT_METHODS, ...LEGACY_PAYMENT_METHODS].map(method => [method.value, method.label])
+);
 
 function isPaymentMethod(value) {
   return typeof value === 'string' && PAYMENT_METHOD_VALUES.includes(value);
+}
+
+function isLegacyPaymentMethod(value) {
+  return typeof value === 'string' && LEGACY_PAYMENT_METHOD_VALUES.includes(value);
 }
 
 function paymentMethodLabel(value) {
@@ -57,7 +64,7 @@ function paymentMethodLabel(value) {
 // Used by setup.js and the payments-table migration to build the DDL, so the
 // database constraint can never drift from the validators.
 function paymentMethodValueList() {
-  return PAYMENT_METHOD_VALUES.map(value => `'${value}'`).join(',');
+  return [...PAYMENT_METHOD_VALUES, ...LEGACY_PAYMENT_METHOD_VALUES].map(value => `'${value}'`).join(',');
 }
 
 function paymentMethodConstraint(column = 'payment_method') {
@@ -100,13 +107,15 @@ const PAYMENTS_TABLE_COLUMNS = [
 module.exports = {
   PAYMENT_METHODS,
   PAYMENT_METHOD_VALUES,
+  LEGACY_PAYMENT_METHODS,
+  LEGACY_PAYMENT_METHOD_VALUES,
   PAYMENTS_TABLE_COLUMNS,
   PAYMENT_STATUSES,
   SETTLED_PAYMENT_STATUSES,
-  MOBILE_MONEY_METHOD,
   PENDING_PAYMENT_STATUS,
   COMPLETED_PAYMENT_STATUS,
   isPaymentMethod,
+  isLegacyPaymentMethod,
   isPaymentStatus,
   paymentMethodLabel,
   paymentMethodValueList,

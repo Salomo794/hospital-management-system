@@ -71,8 +71,6 @@ const indexes = [
   ['idx_purchase_order_items_medicine', 'purchase_order_items', ['medicine_id'], false],
 ];
 
-let setupPromise = null;
-
 async function ensureGeneratedColumn(conn, table, column, definition) {
   const [existing] = await conn.query(
     `SELECT 1 FROM information_schema.columns
@@ -130,9 +128,6 @@ async function ensureIndex(conn, name, table, columns, unique) {
 }
 
 async function setup() {
-  if (setupPromise) return setupPromise;
-
-  setupPromise = (async () => {
     const conn = await pool.getConnection();
 
     try {
@@ -208,9 +203,6 @@ async function setup() {
       for (const [table, column, definition] of additiveColumns) {
         await ensureColumn(conn, table, column, definition);
       }
-      for (const [table, column, referencedTable, onDelete] of additiveForeignKeys) {
-        await ensureForeignKey(conn, table, column, referencedTable, onDelete);
-      }
 
       // Insurance backfill. All three statements are idempotent and only touch
       // rows that have not been handled yet.
@@ -236,6 +228,16 @@ async function setup() {
       for (const [table, column, definition] of generatedColumns) {
         await ensureGeneratedColumn(conn, table, column, definition);
       }
+      // Every column an index covers must exist before the index is built, so
+      // this runs after both the additive and the generated columns. It used to
+      // run before them, and on a fresh database MySQL checks an index's columns
+      // as soon as the statement's first clause executes: the unique slot
+      // indexes named active_slot columns the ALTER had not added yet, so setup
+      // failed with "Duplicate key name" when the index half of the multi-clause
+      // ALTER survived the failed clause and then ran again.
+      for (const [table, column, referencedTable, onDelete] of additiveForeignKeys) {
+        await ensureForeignKey(conn, table, column, referencedTable, onDelete);
+      }
       for (const [name, table, columns, unique] of indexes) {
         await ensureIndex(conn, name, table, columns, unique);
       }
@@ -247,11 +249,7 @@ async function setup() {
       throw error;
     } finally {
       conn.release();
-      setupPromise = null;
     }
-  })();
-
-  return setupPromise;
 }
 
 if (require.main === module) {

@@ -6,15 +6,11 @@ process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 
 const pool = require('../config/database');
-const setupDatabase = require('../config/setup');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 
-before(async () => {
-  await setupDatabase();
-});
+buildBeforeTests();
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 test('database adapter requires and connects only to MySQL', async () => {
   assert.equal(pool.useMySQL, true);

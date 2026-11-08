@@ -6,9 +6,9 @@ process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'mysql://root:r
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 process.env.NODE_ENV = 'test';
 
-const setupDatabase = require('../config/setup');
 const app = require('../index');
 const pool = require('../config/database');
+const { buildBeforeTests, buildGuard } = require('./support/database');
 const { AdminSetupError, createAdmin, parseArguments } = require('../config/createAdmin');
 
 // The first account on a fresh deployment is the only one that cannot be created
@@ -26,19 +26,14 @@ const FIRST_ADMIN = {
   phone: '+250788000000',
 };
 
-before(async () => {
-  // The test setup drops every table first, so each file starts from nothing.
-  await setupDatabase();
-});
+buildBeforeTests();
 
 beforeEach(async () => {
   await pool.query('DELETE FROM audit_log');
   await pool.query('DELETE FROM users');
 });
 
-after(async () => {
-  await pool.close();
-});
+buildGuard();
 
 test('the account it creates can sign in as an administrator', async () => {
   const created = await createAdmin(pool, FIRST_ADMIN);
