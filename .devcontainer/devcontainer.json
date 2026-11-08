@@ -3,6 +3,9 @@
   "dockerComposeFile": "docker-compose.yml",
   "service": "app",
   "workspaceFolder": "/workspace",
+  "features": {
+    "ghcr.io/devcontainers/features/sshd:1": { "version": "latest" }
+  },
   "forwardPorts": [3000, 5000, 3306],
   "portsAttributes": {
     "3000": { "label": "Client (Vite)", "onAutoForward": "notify" },
