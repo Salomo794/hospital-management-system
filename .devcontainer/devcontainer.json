@@ -12,7 +12,7 @@
     "5000": { "label": "Server (Express)", "onAutoForward": "notify" },
     "3306": { "label": "MySQL", "onAutoForward": "silent" }
   },
-  "postCreateCommand": "npm run install:all && (test -f server/.env || cp server/.env.example server/.env) && npm run db:setup && npm run db:seed",
+  "postCreateCommand": "npm run install:all && (test -f server/.env || cp server/.env.example server/.env) && sed -i 's#^DATABASE_URL=.*#DATABASE_URL=mysql://hms_user:hms_password@db:3306/hospital#' server/.env && sed -i 's#^JWT_SECRET=.*#JWT_SECRET=dev-secret-that-is-at-least-32-characters-long-for-codespace#' server/.env && sed -i 's#^CORS_ORIGINS=.*#CORS_ORIGINS=http://localhost:3000#' server/.env && sed -i 's#^PUBLIC_URL=.*#PUBLIC_URL=http://localhost:3000#' server/.env && npm run db:setup && npm run db:seed",
   "postStartCommand": "echo 'HMS codespace ready. Run: npm run dev'",
   "customizations": {
     "vscode": {
