@@ -23,7 +23,6 @@ The last row is the one most likely to surprise you. A clinical reference datase
 Also decide before go-live (these are not enforced in code):
 
 - **Database encryption at rest.** Backups are encrypted by the app; the live database is not. Use a MySQL host with encrypted storage and confirm it.
-- **A payment provider for Rwanda.** Paystack does not offer MTN MoMo or Airtel Money in Rwanda, and no Mukuru adapter exists. Keep `MOBILE_MONEY_ENABLED=false` until a provider is contracted and tested in its sandbox. Cash and other recorded payment methods are unaffected.
 - **Clinical, privacy and regulatory review** for your jurisdiction.
 
 ## Generating secrets
@@ -140,8 +139,7 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 | `BACKUP_ENCRYPTION_KEY` | 16+ characters; stored outside the repository |
 | `APP_TIMEZONE` | Defaults to `Africa/Kigali` |
 | `MFA_REQUIRED_ROLES` | e.g. `admin,doctor` |
-| `MOBILE_MONEY_ENABLED` | Keep `false` until a Rwandan provider is integrated and tested |
-| `ALLOW_SIMULATED_PAYMENTS`, `ALLOW_DEMO_SEED`, `ALLOW_DEMO_INTERACTIONS` | Keep `false` or unset |
+| `ALLOW_DEMO_SEED`, `ALLOW_DEMO_INTERACTIONS` | Keep `false` or unset |
 
 ## Troubleshooting
 
