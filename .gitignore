@@ -30,3 +30,5 @@ deploy/caddy.env
 
 # Tooling artifacts
 .qoder/
+
+vite.config.*.timestamp-*
