@@ -90,5 +90,5 @@ A parallel, unmerged insurance module exists only on a local branch that was not
 `insurance_claims`, duplicating the merged `/api/insurers` and `/api/claims` system. It is not on `origin` and
 must not be merged without deciding which implementation is authoritative.
 
-The open findings are unchanged: HMS-003 (database at rest), HMS-004 (Rwanda payment provider), HMS-007 (TLS at
-the deployment boundary) and a tested backup restore.
+The open findings are unchanged except HMS-004, which is closed as out of scope (payments recorded at the cashier): HMS-003 (database at rest), HMS-007 (TLS at
+the deployment boundary), and a tested backup restore.
