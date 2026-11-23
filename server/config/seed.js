@@ -707,9 +707,15 @@ async function seed() {
 }
 
 if (require.main === module) {
-  seed().catch(() => {
-    process.exitCode = 1;
-  });
+  seed()
+    .then(async () => {
+      try { await getPool().close(); } catch (_) { /* ignore */ }
+    })
+    .catch(async (error) => {
+      console.error('Seeding failed:', error);
+      try { await getPool().close(); } catch (_) { /* ignore */ }
+      process.exitCode = 1;
+    });
 }
 
 module.exports = seed;
