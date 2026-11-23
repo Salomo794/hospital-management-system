@@ -80,6 +80,7 @@ async function assertDemoFixtureTablesEmpty(conn) {
 }
 
 async function seed() {
+  console.log('[seed] Starting demo seed...');
   assertDemoSeedAllowed();
   const activePool = getPool();
   const conn = await activePool.getConnection();
