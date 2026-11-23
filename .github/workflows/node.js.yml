@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       matrix:
         node-version: [22.x, 24.x]
@@ -62,7 +62,9 @@ jobs:
     - name: Initialize database
       run: npm run db:setup
     - name: Seed database
-      run: npm run db:seed
+      run: |
+        timeout 120 npm run db:seed
+        echo "SEED EXIT CODE: $?"
     - name: Lint client
       run: npm run lint
     - name: Test server
