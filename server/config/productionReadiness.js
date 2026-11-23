@@ -85,6 +85,22 @@ function productionReadinessErrors(env = process.env) {
     }
   }
 
+  // Drug-interaction clinical approval. Production must not serve drug-interaction
+  // screening without an explicit attestation that a qualified clinical lead has
+  // reviewed the imported reference. An isolated demo may opt into the bundled
+  // demonstration data with ALLOW_DEMO_INTERACTIONS instead.
+  const clinicalInteractionsApproved =
+    String(env.CLINICAL_INTERACTIONS_APPROVED || '').trim().toLowerCase() === 'true';
+  const demoInteractionsAllowed =
+    String(env.ALLOW_DEMO_INTERACTIONS || '').trim().toLowerCase() === 'true';
+  if (!clinicalInteractionsApproved && !demoInteractionsAllowed) {
+    errors.push(
+      'CLINICAL_INTERACTIONS_APPROVED must be set to true after a qualified clinical lead has '
+      + 'reviewed the imported drug-interaction reference (or ALLOW_DEMO_INTERACTIONS=true for an '
+      + 'isolated demo with no real patients).'
+    );
+  }
+
   return errors;
 }
 
