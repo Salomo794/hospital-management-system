@@ -142,6 +142,7 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 | `MFA_REQUIRED_ROLES` | e.g. `admin,doctor` |
 | `MOBILE_MONEY_ENABLED` | Keep `false` until a Rwandan provider is integrated and tested |
 | `ALLOW_SIMULATED_PAYMENTS`, `ALLOW_DEMO_SEED`, `ALLOW_DEMO_INTERACTIONS` | Keep `false` or unset |
+| `CLINICAL_INTERACTIONS_APPROVED` | Set `true` only after a qualified clinical lead has reviewed the imported drug-interaction reference |
 
 ## Troubleshooting
 
@@ -149,5 +150,6 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 - **`DATABASE_SSL=true is required for MySQL connections in production`**: set it, and check the database actually offers TLS.
 - **`unable to verify the first certificate` / `self-signed certificate`**: the database's certificate is not from a public CA. Provide its CA via `DATABASE_SSL_CA`.
 - **`Refusing to start in production with demonstration drug-interaction data`**: load a licensed dataset (First run, step 3).
+- **`Refusing to start in production with drug-interaction data that has not been clinically approved`**: set `CLINICAL_INTERACTIONS_APPROVED=true` only after a qualified clinical lead has reviewed the imported reference.
 - **No way to sign in**: run `npm run admin:create` (First run, step 2).
 - **Caddy cannot obtain a certificate**: DNS not pointing at the machine, or ports 80/443 blocked.

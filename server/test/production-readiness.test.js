@@ -11,6 +11,7 @@ const validEnvironment = {
   SMTP_PASS: 'test-only-secret',
   BACKUP_ENCRYPTION_KEY: 'a-long-non-placeholder-backup-secret',
   DATABASE_URL: 'mysql://hms:secret@db.example.org:3306/hospital',
+  CLINICAL_INTERACTIONS_APPROVED: 'true',
 };
 
 test('accepts a production environment with HTTPS, mail, encrypted backups and persistent storage', () => {
@@ -101,4 +102,22 @@ test('reports all blockers together', () => {
       error.message.includes('PUBLIC_URL') &&
       error.message.includes('SMTP_HOST')
   );
+});
+
+test('accepts production when drug interactions are explicitly approved', () => {
+  assert.deepEqual(productionReadinessErrors({ ...validEnvironment }), []);
+});
+
+test('accepts production demo override for isolated demos', () => {
+  const env = { ...validEnvironment };
+  delete env.CLINICAL_INTERACTIONS_APPROVED;
+  env.ALLOW_DEMO_INTERACTIONS = 'true';
+  assert.deepEqual(productionReadinessErrors(env), []);
+});
+
+test('rejects production without clinical interaction approval or demo override', () => {
+  const env = { ...validEnvironment };
+  delete env.CLINICAL_INTERACTIONS_APPROVED;
+  const errors = productionReadinessErrors(env);
+  assert.ok(errors.some(error => error.includes('CLINICAL_INTERACTIONS_APPROVED')));
 });
