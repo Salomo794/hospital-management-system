@@ -1,4 +1,4 @@
-const { after, before, test } = require('node:test');
+const { after, afterEach, before, test } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
 
@@ -9,6 +9,7 @@ process.env.NODE_ENV = 'test';
 const app = require('../index');
 const pool = require('../config/database');
 const { buildBeforeTests, buildGuard } = require('./support/database');
+const rateLimit = require('../middleware/rateLimit');
 
 const tokenCache = new Map();
 
@@ -39,6 +40,7 @@ test('auth boundary: seed is available', async () => {
 });
 
 buildGuard();
+afterEach(() => rateLimit.clearAll());
 
 const ROLES = {
   admin: 'admin@hospital.com',
