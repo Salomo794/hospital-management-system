@@ -71,6 +71,7 @@ function mysqlDatabaseOptions(connectionUrl) {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
+    allowPublicKeyRetrieval: true,
     connectTimeout: 10000,
     enableKeepAlive: true,
     timezone: 'Z',
@@ -95,6 +96,7 @@ let mysqlPool;
 let mysqlPoolPromise;
 
 async function ensureDatabaseExists(connectionUrl) {
+  console.log('[db] Ensuring database exists...');
   const options = mysqlDatabaseOptions(connectionUrl);
   const database = options.database;
   if (!database || (!isTestEnvironment && !/^hms_test(?:_[a-z0-9_]+)?$/i.test(database))) {
@@ -107,6 +109,7 @@ async function ensureDatabaseExists(connectionUrl) {
     user: options.user,
     password: options.password,
     connectTimeout: options.connectTimeout,
+    allowPublicKeyRetrieval: true,
     timezone: options.timezone,
   });
 
@@ -123,6 +126,7 @@ async function ensureMysqlPool() {
     mysqlPoolPromise = (async () => {
       try {
         await ensureDatabaseExists(configuredDatabaseUrl);
+        console.log('[db] Creating MySQL connection pool...');
         mysqlPool = mysql.createPool(mysqlDatabaseOptions(configuredDatabaseUrl));
         return mysqlPool;
       } catch (error) {
