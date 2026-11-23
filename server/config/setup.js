@@ -128,7 +128,9 @@ async function ensureIndex(conn, name, table, columns, unique) {
 }
 
 async function setup() {
+    console.log('[setup] Starting database setup...');
     const conn = await pool.getConnection();
+    console.log('[setup] Acquired connection.');
 
     try {
       if (process.env.NODE_ENV === 'test') {
@@ -144,7 +146,9 @@ async function setup() {
           await conn.query('SET FOREIGN_KEY_CHECKS = 1');
         }
       }
+      console.log('[setup] Applying schema...');
       for (const statement of schemaTables) await conn.query(statement);
+      console.log('[setup] Schema applied.');
 
       await conn.query(`
         UPDATE checkins
