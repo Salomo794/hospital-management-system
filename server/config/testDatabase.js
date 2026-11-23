@@ -1,21 +1,40 @@
-const configuredUrl = String(process.env.TEST_DATABASE_URL || '').trim();
-if (!configuredUrl) {
-  throw new Error('TEST_DATABASE_URL must point to a dedicated MySQL test database.');
-}
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-let testDatabaseName;
-try {
-  const url = new URL(configuredUrl);
+function validateTestDatabaseUrl(configuredUrl) {
+  const trimmed = String(configuredUrl || '').trim();
+  if (!trimmed) {
+    throw new Error('TEST_DATABASE_URL must point to a dedicated MySQL test database.');
+  }
+  let url;
+  let testDatabaseName;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error('TEST_DATABASE_URL must be a valid MySQL URL for a dedicated test database.');
+  }
   testDatabaseName = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
-  if (url.protocol !== 'mysql:' || !/^hms_test(?:_[a-z0-9_]+)?$/i.test(testDatabaseName)) {
+  if (url.protocol !== 'mysql:') {
     throw new Error('TEST_DATABASE_URL must target a MySQL database named hms_test or hms_test_<suffix>.');
   }
+  if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+    throw new Error('TEST_DATABASE_URL must point to a loopback MySQL host (localhost, 127.0.0.1, or ::1).');
+  }
+  if (!/^hms_test(?:_[a-z0-9_]+)?$/i.test(testDatabaseName)) {
+    throw new Error('TEST_DATABASE_URL must target a MySQL database named hms_test or hms_test_<suffix>.');
+  }
+  return { url, testDatabaseName };
+}
+
+const configuredUrl = String(process.env.TEST_DATABASE_URL || '').trim();
+let testDatabaseName;
+try {
+  ({ testDatabaseName } = validateTestDatabaseUrl(configuredUrl));
 } catch (error) {
-  if (error.message.startsWith('TEST_DATABASE_URL must target')) throw error;
-  throw new Error('TEST_DATABASE_URL must be a valid MySQL URL for a dedicated test database.');
+  throw error;
 }
 
 process.env.DATABASE_URL = configuredUrl;
+
 
 async function resetAndSeed(pool, setup, seed) {
   const connection = await pool.getConnection();
@@ -48,4 +67,6 @@ async function resetAndSeed(pool, setup, seed) {
   await seed();
 }
 
-module.exports = { resetAndSeed };
+
+
+module.exports = { resetAndSeed, validateTestDatabaseUrl };
