@@ -49,7 +49,6 @@ const ROLES = {
   labtech: 'labtech@hospital.com',
 };
 
-// Unauthenticated access to protected endpoints must be rejected.
 const PROTECTED_GETS = [
   '/api/patients',
   '/api/doctors',
@@ -63,100 +62,87 @@ const PROTECTED_GETS = [
   '/api/reports/dashboard',
 ];
 
-for (const path of PROTECTED_GETS) {
-  test(`unauthenticated GET ${path} returns 401`, async () => {
-    const res = await request(app).get(path);
-    assert.equal(res.status, 401, `${path} should require authentication`);
+for (const p of PROTECTED_GETS) {
+  test('unauthenticated GET ' + p + ' returns 401', async () => {
+    const res = await request(app).get(p);
+    assert.equal(res.status, 401, p + ' should require authentication');
   });
 }
 
-// Admin-only endpoints must reject non-admin roles.
 const ADMIN_ONLY_GETS = ['/api/audit', '/api/users', '/api/audit/actions'];
 for (const role of ['doctor', 'nurse', 'receptionist', 'pharmacist', 'labtech']) {
-  for (const path of ADMIN_ONLY_GETS) {
-    test(`${role} cannot GET ${path} (403)`, async () => {
+  for (const p of ADMIN_ONLY_GETS) {
+    test(role + ' cannot GET ' + p + ' (403)', async () => {
       const token = await login(ROLES[role]);
-      const res = await request(app).get(path).set('Authorization', `Bearer ${token}`);
-      assert.equal(res.status, 403, `${role} should not access ${path}`);
+      const res = await request(app).get(p).set('Authorization', 'Bearer ' + token);
+      assert.equal(res.status, 403, role + ' should not access ' + p);
     });
   }
 }
 
-// Non-clinical roles must not list patients.
 for (const role of ['pharmacist', 'labtech']) {
-  test(`${role} cannot list patients (403)`, async () => {
+  test(role + ' cannot list patients (403)', async () => {
     const token = await login(ROLES[role]);
-    const res = await request(app).get('/api/patients').set('Authorization', `Bearer ${token}`);
-    assert.equal(res.status, 403, `${role} should not list patients`);
+    const res = await request(app).get('/api/patients').set('Authorization', 'Bearer ' + token);
+    assert.equal(res.status, 403, role + ' should not list patients');
   });
 }
 
-// Pharmacist/lab tech must not access billing.
 for (const role of ['pharmacist', 'labtech', 'nurse']) {
-  test(`${role} cannot list bills (403)`, async () => {
+  test(role + ' cannot list bills (403)', async () => {
     const token = await login(ROLES[role]);
-    const res = await request(app).get('/api/billing').set('Authorization', `Bearer ${token}`);
-    assert.equal(res.status, 403, `${role} should not access billing`);
+    const res = await request(app).get('/api/billing').set('Authorization', 'Bearer ' + token);
+    assert.equal(res.status, 403, role + ' should not access billing');
   });
 }
 
-// Billing roles must not access pharmacy mutations.
 for (const role of ['receptionist', 'nurse']) {
-  test(`${role} cannot create a medicine (403)`, async () => {
+  test(role + ' cannot create a medicine (403)', async () => {
     const token = await login(ROLES[role]);
     const res = await request(app)
       .post('/api/pharmacy/medicines')
-      .set('Authorization', `Bearer ${token}`)
+      .set('Authorization', 'Bearer ' + token)
       .send({ name: 'X', generic_name: 'X', category: 'other', unit_price: 1, stock_quantity: 1, min_stock_level: 1 });
-    assert.equal(res.status, 403, `${role} should not create medicines`);
+    assert.equal(res.status, 403, role + ' should not create medicines');
   });
 }
 
-// Procurement restricted to admin/pharmacist.
 for (const role of ['doctor', 'nurse', 'receptionist', 'labtech']) {
-  test(`${role} cannot list procurement orders (403)`, async () => {
+  test(role + ' cannot list procurement orders (403)', async () => {
     const token = await login(ROLES[role]);
-    const res = await request(app).get('/api/procurement/orders').set('Authorization', `Bearer ${token}`);
-    assert.equal(res.status, 403, `${role} should not access procurement`);
+    const res = await request(app).get('/api/procurement/orders').set('Authorization', 'Bearer ' + token);
+    assert.equal(res.status, 403, role + ' should not access procurement');
   });
 }
 
-// Lab results entry restricted to lab_technician/admin.
 for (const role of ['nurse', 'receptionist', 'pharmacist']) {
-  test(`${role} cannot enter lab results (403)`, async () => {
+  test(role + ' cannot enter lab results (403)', async () => {
     const token = await login(ROLES[role]);
     const res = await request(app)
       .put('/api/laboratory/orders/1/results')
-      .set('Authorization', `Bearer ${token}`)
+      .set('Authorization', 'Bearer ' + token)
       .send({ results: [] });
-    // 404/400 acceptable if order missing, but 403 expected for role
-    assert.ok([403, 404].includes(res.status), `${role} should not enter lab results (got ${res.status})`);
+    assert.ok([403, 404].includes(res.status), role + ' should not enter lab results (got ' + res.status + ')');
   });
 }
 
-
-// Non-admin cannot modify or deactivate user accounts (admin-only).
 for (const role of ['doctor', 'nurse', 'receptionist', 'pharmacist', 'labtech']) {
-  test(${role} cannot update a user account (403), async () => {
+  test(role + ' cannot update a user account (403)', async () => {
     const token = await login(ROLES[role]);
     const res = await request(app)
       .put('/api/users/1')
-      .set('Authorization', Bearer )
+      .set('Authorization', 'Bearer ' + token)
       .send({ first_name: 'Hacked' });
-    assert.equal(res.status, 403, ${role} should not update users);
+    assert.equal(res.status, 403, role + ' should not update users');
   });
-  test(${role} cannot deactivate a user account (403), async () => {
+  test(role + ' cannot deactivate a user account (403)', async () => {
     const token = await login(ROLES[role]);
-    const res = await request(app).delete('/api/users/2').set('Authorization', Bearer );
-    assert.equal(res.status, 403, ${role} should not deactivate users);
+    const res = await request(app).delete('/api/users/2').set('Authorization', 'Bearer ' + token);
+    assert.equal(res.status, 403, role + ' should not deactivate users');
   });
-}
-
-// Non-admin cannot read the audit log.
-for (const role of ['doctor', 'nurse', 'receptionist', 'pharmacist', 'labtech']) {
-  test(${role} cannot read the audit log (403), async () => {
+  test(role + ' cannot read the audit log (403)', async () => {
     const token = await login(ROLES[role]);
-    const res = await request(app).get('/api/audit').set('Authorization', Bearer );
-    assert.equal(res.status, 403, ${role} should not read audit log);
+    const res = await request(app).get('/api/audit').set('Authorization', 'Bearer ' + token);
+    assert.equal(res.status, 403, role + ' should not read audit log');
   });
 }
