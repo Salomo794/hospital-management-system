@@ -71,7 +71,6 @@ function mysqlDatabaseOptions(connectionUrl) {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
-    allowPublicKeyRetrieval: true,
     connectTimeout: 10000,
     enableKeepAlive: true,
     timezone: 'Z',
@@ -109,7 +108,6 @@ async function ensureDatabaseExists(connectionUrl) {
     user: options.user,
     password: options.password,
     connectTimeout: options.connectTimeout,
-    allowPublicKeyRetrieval: true,
     timezone: options.timezone,
   });
 
