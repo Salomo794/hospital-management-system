@@ -4,6 +4,8 @@ This covers three ways to run the system in production: a single **Render** serv
 
 > Nothing in this repository deploys itself. Merging to `main` does not publish anything, and no step here should be run against real patient data until the checks in "Verify the deployment" pass and the owner has signed off.
 
+See [production-security-and-operations.md](production-security-and-operations.md) for MySQL/TLS/MFA, backup key management, monitoring, incident response, rollback, and RTO/RPO requirements.
+
 ## Before you go live
 
 Production (`NODE_ENV=production`) fails closed. The server will not start unless all of these are true:
@@ -16,6 +18,7 @@ Production (`NODE_ENV=production`) fails closed. The server will not start unles
 | **SMTP** (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`) | Password resets cannot be delivered otherwise | `productionReadiness.js` |
 | **`BACKUP_ENCRYPTION_KEY`**, at least 16 characters, stored outside the repository | Backups are complete copies of the patient database | `productionReadiness.js` |
 | **`JWT_SECRET`**, at least 32 random characters | Signs every session | `server/index.js` |
+| **`MFA_REQUIRED_ROLES`** lists at least one staff role (recommended: `admin,doctor`) | MFA is enforced centrally for configured roles on authenticated staff routes | `server/config/productionReadiness.js` |
 | **A licensed drug-interaction dataset loaded** (`npm run db:interactions`) | The bundled data is a 16-pair demonstration; silence from the check would be read as safety | `server/index.js` |
 
 The last row is the one most likely to surprise you. A clinical reference dataset (for example a licensed interaction database) has to be obtained and clinically reviewed by the hospital; this repository cannot supply one. See the README, "Before this handles real patient data", for the CSV format. `ALLOW_DEMO_INTERACTIONS=true` bypasses the check and exists only for an isolated demo with no real patients.
@@ -139,7 +142,7 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Password-reset mail |
 | `BACKUP_ENCRYPTION_KEY` | 16+ characters; stored outside the repository |
 | `APP_TIMEZONE` | Defaults to `Africa/Kigali` |
-| `MFA_REQUIRED_ROLES` | e.g. `admin,doctor` |
+| `MFA_REQUIRED_ROLES` | Required in production; recommended `admin,doctor` |
 | `MOBILE_MONEY_ENABLED` | Keep `false` until a Rwandan provider is integrated and tested |
 | `ALLOW_SIMULATED_PAYMENTS`, `ALLOW_DEMO_SEED`, `ALLOW_DEMO_INTERACTIONS` | Keep `false` or unset |
 | `CLINICAL_INTERACTIONS_APPROVED` | Set `true` only after a qualified clinical lead has reviewed the imported drug-interaction reference |
@@ -153,13 +156,3 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 - **`Refusing to start in production with drug-interaction data that has not been clinically approved`**: set `CLINICAL_INTERACTIONS_APPROVED=true` only after a qualified clinical lead has reviewed the imported reference.
 - **No way to sign in**: run `npm run admin:create` (First run, step 2).
 - **Caddy cannot obtain a certificate**: DNS not pointing at the machine, or ports 80/443 blocked.
-
----
-
-## Related documentation
-
-- `docs/production-environment.md` - complete production environment-variable checklist.
-- `docs/backup-recovery.md` - backup creation, verification, encryption, and restore procedures.
-- `docs/incident-response.md` - severity levels and response procedures.
-- `docs/production-checklist.md` - go-live checklist, smoke tests, and verdict.
-

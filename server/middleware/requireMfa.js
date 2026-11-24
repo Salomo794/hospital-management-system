@@ -3,7 +3,7 @@
 const { ApiError } = require('../utils/http');
 
 /**
- * requireMfa — middleware that rejects requests from staff accounts that have
+ * requireMfa - middleware that rejects requests from staff accounts that have
  * not completed multi-factor authentication setup.
  *
  * This is intentionally scoped to high-sensitivity roles (admin by default,
@@ -37,9 +37,11 @@ function requireMfa(options = {}) {
 
     // Never require MFA on the MFA setup/verify/disable endpoints themselves:
     // they are the only way to enroll or un-enroll.
+    const path = `${req.baseUrl || ''}${req.path || ''}`;
     if (
-      req.path.startsWith('/api/auth/mfa/') ||
-      req.path === '/api/auth/me'
+      path.startsWith('/api/auth/mfa/') ||
+      path === '/api/auth/me' ||
+      path === '/api/auth/change-password'
     ) {
       return next();
     }

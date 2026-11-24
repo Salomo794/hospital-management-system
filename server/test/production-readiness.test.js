@@ -12,6 +12,7 @@ const validEnvironment = {
   BACKUP_ENCRYPTION_KEY: 'a-long-non-placeholder-backup-secret',
   DATABASE_URL: 'mysql://hms:secret@db.example.org:3306/hospital',
   CLINICAL_INTERACTIONS_APPROVED: 'true',
+  MFA_REQUIRED_ROLES: 'admin,doctor',
 };
 
 test('accepts a production environment with HTTPS, mail, encrypted backups and persistent storage', () => {
@@ -120,4 +121,9 @@ test('rejects production without clinical interaction approval or demo override'
   delete env.CLINICAL_INTERACTIONS_APPROVED;
   const errors = productionReadinessErrors(env);
   assert.ok(errors.some(error => error.includes('CLINICAL_INTERACTIONS_APPROVED')));
+});
+
+test('rejects production when no MFA-required roles are configured', () => {
+  const errors = productionReadinessErrors({ ...validEnvironment, MFA_REQUIRED_ROLES: '' });
+  assert.ok(errors.some(error => error.includes('MFA_REQUIRED_ROLES')));
 });
