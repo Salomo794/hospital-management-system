@@ -153,3 +153,13 @@ See `server/.env.example` for the full annotated list. The ones that matter for 
 - **`Refusing to start in production with drug-interaction data that has not been clinically approved`**: set `CLINICAL_INTERACTIONS_APPROVED=true` only after a qualified clinical lead has reviewed the imported reference.
 - **No way to sign in**: run `npm run admin:create` (First run, step 2).
 - **Caddy cannot obtain a certificate**: DNS not pointing at the machine, or ports 80/443 blocked.
+
+---
+
+## Related documentation
+
+- `docs/production-environment.md` - complete production environment-variable checklist.
+- `docs/backup-recovery.md` - backup creation, verification, encryption, and restore procedures.
+- `docs/incident-response.md` - severity levels and response procedures.
+- `docs/production-checklist.md` - go-live checklist, smoke tests, and verdict.
+
