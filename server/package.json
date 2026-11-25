@@ -14,6 +14,8 @@
     "seed": "node config/seed.js",
     "db:seed": "node config/seed.js",
     "db:backup": "node config/mysqlBackup.js",
+    "db:backup:schedule": "node config/backupScheduler.js",
+    "db:restore-test": "node config/restoreTest.js",
     "admin:create": "node config/createAdmin.js",
     "test": "node --test --test-concurrency=1",
     "check": "node scripts/check-syntax.js"

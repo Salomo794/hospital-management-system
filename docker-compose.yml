@@ -11,6 +11,7 @@
 services:
   app:
     build: .
+    image: hms-app
     restart: unless-stopped
     env_file: deploy/docker.env
     environment:
@@ -27,6 +28,25 @@ services:
       # Uncomment if the database certificate is signed by a private CA, and set
       # DATABASE_SSL_CA=/run/secrets/db-ca.pem in deploy/docker.env.
       # - ./deploy/db-ca.pem:/run/secrets/db-ca.pem:ro
+
+  # Takes an encrypted, verified backup every day, prunes old ones, restore-tests
+  # weekly and emails BACKUP_ALERT_EMAIL on any failure. Same image and settings as
+  # the app, sharing its backup volume. See docs/backups.md.
+  backup:
+    build: .
+    image: hms-app
+    restart: unless-stopped
+    env_file: deploy/docker.env
+    environment:
+      NODE_ENV: production
+    command: ["node", "server/config/backupScheduler.js"]
+    # The image's health check probes the web port, which this service does not serve.
+    healthcheck:
+      disable: true
+    depends_on:
+      - app
+    volumes:
+      - hms_backups:/app/server/backups
 
   caddy:
     image: caddy:2

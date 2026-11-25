@@ -17,6 +17,8 @@
     "db:setup": "node server/config/setup.js",
     "db:seed": "node server/config/seed.js",
     "db:backup": "node server/config/mysqlBackup.js",
+    "db:backup:schedule": "node server/config/backupScheduler.js",
+    "db:restore-test": "node server/config/restoreTest.js",
     "admin:create": "node server/config/createAdmin.js",
     "db:interactions": "node server/config/interactions.js",
     "build": "npm run build --prefix client",

@@ -61,13 +61,7 @@ docker compose up -d --build
 docker compose exec app node server/config/createAdmin.js   # first administrator
 ```
 
-Requirements: the domain's DNS must already point at the machine, and ports 80 and 443 must be open, or Caddy cannot get a certificate. The app container applies the schema on every start. Encrypted backups are written to the `hms_backups` volume; schedule one from the host:
-
-```cron
-30 2 * * * cd /srv/hms && docker compose exec -T app node server/config/mysqlBackup.js --label nightly --require
-```
-
-and copy that volume off the machine regularly.
+Requirements: the domain's DNS must already point at the machine, and ports 80 and 443 must be open, or Caddy cannot get a certificate. The app container applies the schema on every start. Encrypted backups are written to the `hms_backups` volume. The `backup` service in the same compose file takes one every day at 02:30 UTC, keeps 14 daily and 8 weekly restore points, restore-tests weekly, and emails `BACKUP_ALERT_EMAIL` if anything fails. Set `BACKUP_ALERT_EMAIL` in `deploy/docker.env`, grant the database user the restore-test privilege, and copy the volume off the machine regularly. All of it is in [docs/backups.md](backups.md).
 
 `deploy/docker.env` and `deploy/caddy.env` are gitignored. Caddy only receives its own file, not the app's secrets.
 
@@ -118,7 +112,9 @@ Expect `HTTP/2 200`, `{"status":"OK",...}` and a `strict-transport-security` hea
 - [ ] `admin@hospital.com` / `password123` is **rejected** (no demo accounts exist).
 - [ ] A password-reset email arrives.
 - [ ] `npm run db:backup -- --label first-deploy --require` succeeds and `--verify <file>` reports the backup valid.
-- [ ] The backup was restored into a scratch database and the data checked. An untested backup is not a backup.
+- [ ] `docker compose logs backup` shows the scheduler started, and `BACKUP_ALERT_EMAIL` is set.
+- [ ] `docker compose exec backup node server/config/restoreTest.js` passes: the newest backup restored into a scratch database and every table and row count matched. An untested backup is not a backup.
+- [ ] A copy of the backup volume exists on another machine, and the encryption key is stored somewhere other than the backup location.
 - [ ] The startup log has no `DRUG-INTERACTION DATA IS NOT CLINICAL` banner.
 
 ## Environment variables
