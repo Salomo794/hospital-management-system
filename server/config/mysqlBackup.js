@@ -11,6 +11,7 @@ loadEnvironment();
 
 const pool = require('./database');
 const backupCrypto = require('../utils/backupCrypto');
+const { selectBackups } = require('../utils/backupRetention');
 const DEFAULT_KEEP = 14;
 const DEFAULT_DIRECTORY = path.join(serverDirectory, 'backups', 'mysql');
 const USAGE = `Usage: npm run db:backup [options]
@@ -18,6 +19,11 @@ const USAGE = `Usage: npm run db:backup [options]
 Options:
   --dir <path>       Where to write backups (default: server/backups/mysql)
   --keep <n>         How many backups to retain (default: ${DEFAULT_KEEP})
+  --keep-daily <n>   Daily retention: keep the newest backup of each of the last
+                     n days (also BACKUP_KEEP_DAILY). Used with --keep-weekly
+                     instead of --keep.
+  --keep-weekly <n>  Weekly retention: also keep the newest backup of each of the
+                     last n weeks (also BACKUP_KEEP_WEEKLY)
   --label <text>     Record an operator note in the manifest
   --require          Fail when the configured database has no tables
   --verify <file>    Verify a backup and its manifest
@@ -36,12 +42,15 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--dir' || arg === '--keep' || arg === '--label' ||
-        arg === '--verify' || arg === '--decrypt' || arg === '--output') {
+        arg === '--verify' || arg === '--decrypt' || arg === '--output' ||
+        arg === '--keep-daily' || arg === '--keep-weekly') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value.`);
       index += 1;
       if (arg === '--dir') options.directory = path.resolve(value);
       if (arg === '--keep') options.keep = Number(value);
+      if (arg === '--keep-daily') options.keepDaily = Number(value);
+      if (arg === '--keep-weekly') options.keepWeekly = Number(value);
       if (arg === '--label') options.label = value;
       if (arg === '--verify') options.verify = path.resolve(value);
       if (arg === '--decrypt') options.decrypt = path.resolve(value);
@@ -58,6 +67,11 @@ function parseArgs(argv) {
   }
   if (!Number.isSafeInteger(options.keep) || options.keep < 1) {
     throw new Error('--keep must be a positive whole number.');
+  }
+  for (const name of ['keepDaily', 'keepWeekly']) {
+    if (options[name] !== undefined && (!Number.isSafeInteger(options[name]) || options[name] < 0)) {
+      throw new Error(`--${name === 'keepDaily' ? 'keep-daily' : 'keep-weekly'} must be a whole number of 0 or more.`);
+    }
   }
   if (options.label && options.label.length > 200) {
     throw new Error('--label must be 200 characters or fewer.');
@@ -350,7 +364,11 @@ async function createBackup(options = {}) {
   if (failure) throw failure;
   if (!archivePath || !manifest) throw new Error('MySQL backup did not produce an archive.');
   await verifyBackup(archivePath);
-  rotateBackups(directory, keep, archivePath);
+  rotateBackups(directory, {
+    keep,
+    keepDaily: options.keepDaily ?? envCount('BACKUP_KEEP_DAILY'),
+    keepWeekly: options.keepWeekly ?? envCount('BACKUP_KEEP_WEEKLY'),
+  }, archivePath);
   console.log(`MySQL backup written and verified: ${archivePath}`);
   if (!manifest.encrypted) console.warn('BACKUP_ENCRYPTION_KEY is not set; this archive contains plaintext patient data.');
   for (const [table, count] of Object.entries(manifest.row_counts)) {
@@ -359,21 +377,52 @@ async function createBackup(options = {}) {
   return { file: archivePath, manifest };
 }
 
-function rotateBackups(directory, keep, newestFile) {
-  const files = fs.readdirSync(directory)
+// A count from the environment, or undefined when it is unset or empty.
+function envCount(name) {
+  const raw = String(process.env[name] ?? '').trim();
+  if (raw === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${name} must be a whole number of 0 or more.`);
+  }
+  return value;
+}
+
+function backupFiles(directory) {
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory)
     .filter(name => /^hospital-.*\.sql(?:\.enc)?$/.test(name))
-    .map(name => path.join(directory, name))
     .sort()
-    .reverse();
-  let retained = 0;
-  for (const file of files) {
-    if (file === newestFile || retained < keep) {
-      retained += 1;
-      continue;
-    }
+    .reverse()
+    .map(name => path.join(directory, name));
+}
+
+function latestBackup(directory) {
+  return backupFiles(directory)[0] || null;
+}
+
+// Two policies. With neither keepDaily nor keepWeekly, keep the newest `keep`
+// backups. With either, keep daily/weekly restore points (see backupRetention.js).
+// The backup just written is never removed.
+function rotateBackups(directory, { keep = DEFAULT_KEEP, keepDaily, keepWeekly } = {}, newestFile) {
+  const files = backupFiles(directory);
+  let doomed;
+  if (keepDaily === undefined && keepWeekly === undefined) {
+    doomed = files.filter((file, index) => index >= keep && file !== newestFile);
+  } else {
+    const names = files.map(file => path.basename(file));
+    const { remove } = selectBackups(names, {
+      keepDaily: keepDaily ?? 0,
+      keepWeekly: keepWeekly ?? 0,
+      protect: newestFile ? [path.basename(newestFile)] : [],
+    });
+    doomed = remove.map(name => path.join(directory, name));
+  }
+  for (const file of doomed) {
     fs.rmSync(file);
     fs.rmSync(manifestPath(file), { force: true });
   }
+  return doomed;
 }
 
 async function main() {
@@ -407,4 +456,14 @@ if (require.main === module) {
     }));
 }
 
-module.exports = { createBackup, decryptBackup, listBackups, parseArgs, verifyBackup };
+module.exports = {
+  DEFAULT_DIRECTORY,
+  backupFiles,
+  createBackup,
+  decryptBackup,
+  latestBackup,
+  listBackups,
+  parseArgs,
+  rotateBackups,
+  verifyBackup,
+};

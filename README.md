@@ -150,6 +150,8 @@ Refusing in production is the point. Silently not sending would leave a user wai
 | `npm run db:seed` | Load demo fixtures |
 | `npm run admin:create` | Create the first administrator on a fresh (production) database |
 | `npm run db:backup` | Take a verified backup of the database |
+| `npm run db:backup:schedule` | Run the daily backup service (retention, restore test, failure alerts) |
+| `npm run db:restore-test` | Restore the newest backup into a scratch database and compare row counts |
 | `npm run db:interactions` | Load a real drug-interaction dataset |
 | `npm run build` | Build the production client |
 | `npm run lint` | Lint the client |
@@ -210,6 +212,11 @@ The API integration tests run against a dedicated MySQL test database, so they n
 | `server/test/time.test.js` | Hospital-timezone and daylight-saving handling |
 | `server/test/backup.test.js` | MySQL backup contents and manifest verification |
 | `server/test/backup-crypto.test.js` | Backup encryption, wrong-key rejection, tamper and truncation detection |
+| `server/test/backup-retention.test.js` | Daily/weekly retention policy |
+| `server/test/backup-scheduler.test.js` | Backup schedule, catch-up, restore-test timing and failure handling |
+| `server/test/backup-alerts.test.js` | Failure alerts by log and email |
+| `server/test/sql-statements.test.js` | SQL dump splitting used by the restore test |
+| `server/test/restore-test.test.js` | Restore into a scratch database, row-count checks, cleanup |
 | `server/test/rate-limit.test.js` | Patient-data throttling, per-person budgets, and that clinical work stays under them |
 | `server/test/safety-provenance.test.js` | Interaction-data provenance, CSV import, and refusal of a bad dataset |
 | `server/test/password-reset.test.js` | Reset requests, enumeration resistance, token lifetime, session revocation, mail failure |
@@ -322,11 +329,14 @@ Each backup is checksummed and verified against its manifest before the command 
 | `npm run db:backup` | Take a verified MySQL backup and rotate old ones |
 | `npm run db:backup -- --label nightly` | Record why the backup was taken |
 | `npm run db:backup -- --keep 30` | Retain 30 instead of the default 14 |
+| `npm run db:backup -- --keep-daily 14 --keep-weekly 8` | Keep daily and weekly restore points instead (also `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY`) |
+| `npm run db:backup:schedule` | Run the scheduler: a backup every day, retention, a weekly restore test, failure alerts |
+| `npm run db:restore-test` | Restore the newest backup into a scratch database and compare every row count |
 | `npm run db:backup -- --list` | List retained backups |
 | `npm run db:backup -- --verify <file>` | Verify a MySQL backup and its manifest |
 | `npm run db:backup -- --decrypt <file> --output <path>` | Decrypt a verified backup for restore |
 
-An untested backup is not a backup. Schedule the command, and occasionally run `--verify` or restore it into a scratch database with the MySQL client.
+An untested backup is not a backup. The **scheduled backup service** (`npm run db:backup:schedule`, the `backup` service in `docker-compose.yml`) takes a backup every day, keeps 14 daily and 8 weekly restore points, proves each week that the newest backup restores, and emails `BACKUP_ALERT_EMAIL` if anything fails. See [docs/backups.md](docs/backups.md) for setup, the settings, the MySQL privilege the restore test needs, restoring for real, and what it cannot do.
 
 `start-hms.cmd` takes a verified backup **before** it applies schema migrations, and refuses to migrate if that backup fails. A bad migration is the one situation you genuinely need a rollback for, and it should not depend on somebody having remembered to make one. Set `BACKUP_ON_LAUNCH=false` to skip it. On a first run there is no database yet, which is reported and passed over rather than treated as a failure.
 
