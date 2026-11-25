@@ -52,10 +52,9 @@ function withoutPortalPin(patient) {
 // it so the insert can be retried with a fresh code.
 function isAccessCodeConflict(error) {
   const message = String(error?.message || '');
-  // MySQL words it "Duplicate entry '1234' for key 'patients.access_code'" (older
-  // versions name the index without the table prefix); the first form is SQLite's.
-  return /UNIQUE constraint failed: patients\.access_code/i.test(message)
-    || (error?.code === 'ER_DUP_ENTRY' && /for key '(?:patients\.)?access_code'/i.test(message));
+  // MySQL reports "Duplicate entry '1234' for key 'patients.access_code'" (older
+  // versions name the index without the table prefix).
+  return error?.code === 'ER_DUP_ENTRY' && /for key '(?:patients\.)?access_code'/i.test(message);
 }
 
 function validatePatientUpdates(body, currentRole) {

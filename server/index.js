@@ -202,6 +202,9 @@ if (require.main === module) {
       if (process.env.NODE_ENV === 'production' && !provenance.authoritative && process.env.ALLOW_DEMO_INTERACTIONS !== 'true') {
         throw new Error('[clinical-safety] Refusing to start in production with demonstration drug-interaction data. Load a licensed, reviewed interaction dataset with npm run db:interactions, or set ALLOW_DEMO_INTERACTIONS=true only for an isolated demo.');
       }
+      if (process.env.NODE_ENV === 'production' && provenance.authoritative && process.env.CLINICAL_INTERACTIONS_APPROVED !== 'true' && process.env.ALLOW_DEMO_INTERACTIONS !== 'true') {
+        throw new Error('[clinical-safety] Refusing to start in production with drug-interaction data that has not been clinically approved. Set CLINICAL_INTERACTIONS_APPROVED=true only after a qualified clinical lead has reviewed the imported reference.');
+      }
       startServer();
     })
     .catch(error => {

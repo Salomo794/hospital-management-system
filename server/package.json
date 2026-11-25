@@ -18,7 +18,7 @@
     "db:restore-test": "node config/restoreTest.js",
     "admin:create": "node config/createAdmin.js",
     "test": "node --test --test-concurrency=1",
-    "check": "node --check index.js"
+    "check": "node scripts/check-syntax.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
