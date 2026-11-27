@@ -8,6 +8,9 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const pool = require('./config/database');
+// Database schema/migrations. Runs at startup, before accepting traffic, and is
+// safe under concurrent startup and repeated execution. See server/config/setup.js.
+const runMigrations = require('./config/setup');
 
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
@@ -195,7 +198,12 @@ function startServer({ port = process.env.PORT || DEFAULT_PORT } = {}) {
 }
 
 if (require.main === module) {
-  pool.isReady()
+  // Apply database migrations/schema first; only start listening once the
+  // database is ready. Render Free has no pre-deploy hook, so this replaces
+  // the removed render.yaml preDeployCommand. Migrations are idempotent and
+  // serialized with a MySQL advisory lock, safe for concurrent startup.
+  runMigrations()
+    .then(() => pool.isReady())
     .then(async () => {
       const provenance = await readProvenance(pool);
       startupWarning(provenance);

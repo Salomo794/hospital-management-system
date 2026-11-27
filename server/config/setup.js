@@ -127,12 +127,54 @@ async function ensureIndex(conn, name, table, columns, unique) {
   );
 }
 
+// --- Concurrency-safe, repeatable migration wrapper ---------------------------
+// Deployments on hosts without a separate pre-deploy hook (e.g. Render Free)
+// run setup during application startup. Multiple processes may start at once
+// against the same database, and setup may be re-run. A MySQL named advisory
+// lock serializes concurrent runs so two processes never apply schema changes
+// at the same time; every statement is idempotent, so re-running is safe.
+// Nothing destructive is executed on the production path.
+const MIGRATION_LOCK_NAME = 'hms_schema_migration';
+
+function migrationLockTimeoutSeconds() {
+  const raw = Number(process.env.MIGRATION_LOCK_TIMEOUT_SECONDS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 60;
+}
+
+async function acquireMigrationLock(conn) {
+  const [rows] = await conn.query(
+    'SELECT GET_LOCK(?, ?) AS acquired',
+    [MIGRATION_LOCK_NAME, migrationLockTimeoutSeconds()]
+  );
+  const acquired = rows && rows.length > 0 ? Number(rows[0].acquired) : 0;
+  if (acquired !== 1) {
+    throw new Error(
+      `Could not acquire database migration lock "${MIGRATION_LOCK_NAME}" ` +
+      `within ${migrationLockTimeoutSeconds()}s; another migration may already be in progress.`
+    );
+  }
+}
+
+async function releaseMigrationLock(conn) {
+  try {
+    await conn.query('SELECT RELEASE_LOCK(?)', [MIGRATION_LOCK_NAME]);
+  } catch (error) {
+    // Best-effort: MySQL also releases the lock when this connection closes.
+    console.error('[setup] Failed to release migration lock (cleared on disconnect):', error.message);
+  }
+}
+
 async function setup() {
     console.log('[setup] Starting database setup...');
     const conn = await pool.getConnection();
     console.log('[setup] Acquired connection.');
+    let lockAcquired = false;
 
     try {
+      // Serialize concurrent startups and repeated runs; released in finally.
+      await acquireMigrationLock(conn);
+      lockAcquired = true;
+      console.log(`[setup] Acquired migration lock "${MIGRATION_LOCK_NAME}".`);
       if (process.env.NODE_ENV === 'test') {
         await conn.query('SET FOREIGN_KEY_CHECKS = 0');
         try {
@@ -252,6 +294,7 @@ async function setup() {
       console.error('Error creating tables:', error);
       throw error;
     } finally {
+      if (lockAcquired) await releaseMigrationLock(conn);
       conn.release();
     }
 }

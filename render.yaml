@@ -4,7 +4,11 @@ services:
     runtime: node
     plan: free
     buildCommand: npm run install:all && npm run build
-    preDeployCommand: npm run db:setup
+    # NOTE: no preDeployCommand. Render Free does not support pre-deploy
+    # commands, so database schema migrations are applied at application
+    # startup instead (server/index.js runs server/config/setup.js before
+    # accepting traffic). Migrations are idempotent and serialized with a
+    # MySQL advisory lock, safe for concurrent startup and repeated runs.
     startCommand: npm run start
     healthCheckPath: /api/health
     envVars:
