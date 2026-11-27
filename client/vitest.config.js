@@ -9,6 +9,12 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'jsdom',
+    environmentOptions: {
+      jsdom: {
+        url: 'http://localhost/',
+      },
+    },
+    setupFiles: ['tests/setup.js'],
     include: ['tests/**/*.spec.{js,mjs}'],
     // A hung test should fail rather than sit there.
     testTimeout: 10000,

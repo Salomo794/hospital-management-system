@@ -105,3 +105,27 @@ test('MFA setup endpoint is accessible without MFA', async () => {
   assert.ok(response.body.secret);
   assert.ok(response.body.otpauth_url);
 });
+
+test('admin without MFA is blocked from other sensitive staff routes', async () => {
+  const user = await createUser('admin', 'no-mfa-patients');
+  const token = await login(user.email);
+
+  const response = await request(app)
+    .get('/api/patients?limit=1')
+    .set('Authorization', `Bearer ${token}`)
+    .expect(403);
+
+  assert.equal(response.body.mfa_required, true);
+});
+
+test('admin with MFA can access other sensitive staff routes', async () => {
+  const user = await createUser('admin', 'with-mfa-patients', true);
+  const token = await mfaLogin(user);
+
+  const response = await request(app)
+    .get('/api/patients?limit=1')
+    .set('Authorization', `Bearer ${token}`)
+    .expect(200);
+
+  assert.ok(Array.isArray(response.body.patients));
+});

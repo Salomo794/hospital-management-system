@@ -1,6 +1,20 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../config/database');
 
+function mfaRequiredRoles() {
+  return new Set(
+    String(process.env.MFA_REQUIRED_ROLES || '')
+      .split(',')
+      .map(role => role.trim())
+      .filter(Boolean)
+  );
+}
+
+function isMfaEnrollmentPath(req) {
+  const path = `${req.baseUrl || ''}${req.path || ''}`;
+  return path.startsWith('/api/auth/mfa/') || path === '/api/auth/me' || path === '/api/auth/change-password';
+}
+
 function readBearerToken(req) {
   const authorization = req.header('Authorization') || '';
   const match = authorization.match(/^Bearer\s+(\S+)$/i);
@@ -42,6 +56,15 @@ const authenticate = async (req, res, next) => {
       });
     }
     req.user = rows[0];
+    const requiredRoles = mfaRequiredRoles();
+    if (requiredRoles.has(req.user.role) && !isMfaEnrollmentPath(req)) {
+      if (Number(req.user.mfa_enabled) !== 1 || !req.user.mfa_secret) {
+        return res.status(403).json({
+          message: 'Multi-factor authentication is required for this role. Set it up at /api/auth/mfa/setup.',
+          mfa_required: true,
+        });
+      }
+    }
     return next();
   } catch (error) {
     return next(error);

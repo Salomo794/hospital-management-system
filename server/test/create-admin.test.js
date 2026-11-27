@@ -29,8 +29,10 @@ const FIRST_ADMIN = {
 buildBeforeTests();
 
 beforeEach(async () => {
+  await pool.query('SET FOREIGN_KEY_CHECKS = 0');
   await pool.query('DELETE FROM audit_log');
   await pool.query('DELETE FROM users');
+  await pool.query('SET FOREIGN_KEY_CHECKS = 1');
 });
 
 buildGuard();

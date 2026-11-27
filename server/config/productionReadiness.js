@@ -85,6 +85,14 @@ function productionReadinessErrors(env = process.env) {
     }
   }
 
+  const mfaRoles = String(env.MFA_REQUIRED_ROLES || '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean);
+  if (mfaRoles.length === 0) {
+    errors.push('MFA_REQUIRED_ROLES must list at least one staff role that requires multi-factor authentication (recommended: admin,doctor).');
+  }
+
   // Drug-interaction clinical approval. Production must not serve drug-interaction
   // screening without an explicit attestation that a qualified clinical lead has
   // reviewed the imported reference. An isolated demo may opt into the bundled

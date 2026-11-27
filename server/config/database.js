@@ -95,6 +95,7 @@ let mysqlPool;
 let mysqlPoolPromise;
 
 async function ensureDatabaseExists(connectionUrl) {
+  console.log('[db] Ensuring database exists...');
   const options = mysqlDatabaseOptions(connectionUrl);
   const database = options.database;
   if (!database || (!isTestEnvironment && !/^hms_test(?:_[a-z0-9_]+)?$/i.test(database))) {
@@ -123,6 +124,7 @@ async function ensureMysqlPool() {
     mysqlPoolPromise = (async () => {
       try {
         await ensureDatabaseExists(configuredDatabaseUrl);
+        console.log('[db] Creating MySQL connection pool...');
         mysqlPool = mysql.createPool(mysqlDatabaseOptions(configuredDatabaseUrl));
         return mysqlPool;
       } catch (error) {

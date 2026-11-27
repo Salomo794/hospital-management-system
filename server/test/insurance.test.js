@@ -9,6 +9,7 @@ process.env.NODE_ENV = 'test';
 const app = require('../index');
 const pool = require('../config/database');
 const { buildBeforeTests, buildGuard } = require('./support/database');
+const setupDatabase = require('../config/setup');
 const rateLimit = require('../middleware/rateLimit');
 const { patientBalanceById } = require('../utils/bills');
 

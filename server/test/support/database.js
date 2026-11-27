@@ -59,7 +59,7 @@ function useDatabase(callback) {
 
 function buildBeforeTests() {
   const { before } = require('node:test');
-  return () => before(resetAndInitialize);
+  before(resetAndInitialize);
 }
 
 function buildGuard() {

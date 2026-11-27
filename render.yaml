@@ -4,7 +4,11 @@ services:
     runtime: node
     plan: free
     buildCommand: npm run install:all && npm run build
-    preDeployCommand: npm run db:setup
+    # NOTE: no preDeployCommand. Render Free does not support pre-deploy
+    # commands, so database schema migrations are applied at application
+    # startup instead (server/index.js runs server/config/setup.js before
+    # accepting traffic). Migrations are idempotent and serialized with a
+    # MySQL advisory lock, safe for concurrent startup and repeated runs.
     startCommand: npm run start
     healthCheckPath: /api/health
     envVars:
@@ -47,3 +51,16 @@ services:
         value: false
       - key: TRUST_PROXY
         value: true
+      - key: MFA_REQUIRED_ROLES
+        value: admin,doctor
+      # Set to true only after a qualified clinical lead has reviewed the imported
+      # drug-interaction reference. For isolated demos with no real patients, use
+      # ALLOW_DEMO_INTERACTIONS=true instead (not for real patient data).
+      - key: CLINICAL_INTERACTIONS_APPROVED
+        sync: false
+      - key: ALLOW_DEMO_INTERACTIONS
+        value: false
+      # Set when your managed MySQL certificate is not signed by a public CA.
+      # Upload the CA as a Render Secret File and point this to its path.
+      - key: DATABASE_SSL_CA
+        sync: false
