@@ -14,7 +14,7 @@ const { buildBeforeTests, buildGuard } = require('./support/database');
 
 const SEED_PASSWORD = 'password123';
 
-buildBeforeTests();
+buildBeforeTests()();
 
 buildGuard();
 

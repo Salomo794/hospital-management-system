@@ -46,7 +46,7 @@ function createUser(token, overrides = {}) {
     });
 }
 
-buildBeforeTests();
+buildBeforeTests()();
 
 buildGuard();
 

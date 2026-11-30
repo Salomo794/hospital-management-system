@@ -17,7 +17,7 @@ const { buildBeforeTests, buildGuard } = require('./support/database');
 const { readProvenance, startupWarning, describeProvenance, DEMO_SOURCE } = require('../utils/safetyProvenance');
 const { evaluateSafety } = require('../utils/safety');
 
-buildBeforeTests();
+buildBeforeTests()();
 buildGuard();
 after(() => {
   fs.rmSync(tempDirectory, { recursive: true, force: true });

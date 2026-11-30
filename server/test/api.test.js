@@ -76,7 +76,7 @@ async function login(email = 'admin@hospital.com') {
   return response.body.token;
 }
 
-buildBeforeTests();
+buildBeforeTests()();
 
 test('health checks the initialized database', async () => {
   await enableAdminMfa();
@@ -85,6 +85,20 @@ test('health checks the initialized database', async () => {
 });
 
 buildGuard();
+
+// Never leave the seeded admin with MFA on for other test files. Test files run
+// as separate processes against a shared schema; reset persistent MFA state and
+// clear in-memory auth caches after this file finishes.
+after(async () => {
+  adminHasMfa = false;
+  tokenCache.clear();
+  try {
+    await pool.query('UPDATE users SET mfa_enabled = 0, mfa_secret = NULL WHERE email = ?', ['admin@hospital.com']);
+  } catch {
+    // Database may already be torn down; in-memory state is still reset and
+    // each DB test file resets + reseeds via buildBeforeTests()() anyway.
+  }
+});
 
 test('patient registration issues a unique 4-digit numeric access code', async () => {
   const token = await login();

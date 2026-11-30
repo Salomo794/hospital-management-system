@@ -19,7 +19,7 @@ async function login(email = 'admin@hospital.com') {
   return response.body.token;
 }
 
-buildBeforeTests();
+buildBeforeTests()();
 
 buildGuard();
 

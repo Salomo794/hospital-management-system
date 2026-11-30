@@ -19,7 +19,7 @@ after(() => {
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 });
 
-buildBeforeTests();
+buildBeforeTests()();
 
 test('MySQL backup is written, verified, and includes the schema', async () => {
   const { file, manifest } = await createBackup({ directory: tempDirectory });

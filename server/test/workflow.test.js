@@ -32,7 +32,7 @@ const NURSE = 'nurse@hospital.com';
 const LAB = 'labtech@hospital.com';
 const PHARMACIST = 'pharmacist@hospital.com';
 
-buildBeforeTests();
+buildBeforeTests()();
 before(async () => {
   for (const email of [RECEPTION, DOCTOR, NURSE, LAB, PHARMACIST]) await login(email);
 });

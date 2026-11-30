@@ -26,7 +26,7 @@ const FIRST_ADMIN = {
   phone: '+250788000000',
 };
 
-buildBeforeTests();
+buildBeforeTests()();
 
 beforeEach(async () => {
   await pool.query('DELETE FROM audit_log');

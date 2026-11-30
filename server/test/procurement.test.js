@@ -26,7 +26,7 @@ function bearer(token) {
   return { Authorization: `Bearer ${token}` };
 }
 
-buildBeforeTests();
+buildBeforeTests()();
 
 buildGuard();
 

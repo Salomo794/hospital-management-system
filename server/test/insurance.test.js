@@ -32,7 +32,7 @@ const unique = label => `${label}-${Date.now()}-${++counter}`;
 // async) can still send an administrator's token.
 let adminHeaders;
 
-buildBeforeTests();
+buildBeforeTests()();
 before(async () => {
   adminHeaders = await as('admin@hospital.com');
 });

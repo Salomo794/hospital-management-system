@@ -29,7 +29,7 @@ const SEED_PASSWORD = 'password123';
 let sent = [];
 let userCounter = 0;
 
-buildBeforeTests();
+buildBeforeTests()();
 
 beforeEach(() => {
   sent = [];

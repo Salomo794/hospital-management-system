@@ -8,7 +8,7 @@ process.env.NODE_ENV = 'test';
 const pool = require('../config/database');
 const { buildBeforeTests, buildGuard } = require('./support/database');
 
-buildBeforeTests();
+buildBeforeTests()();
 
 buildGuard();
 
