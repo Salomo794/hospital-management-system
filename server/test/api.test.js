@@ -84,11 +84,11 @@ test('health checks the initialized database', async () => {
   assert.equal(response.body.status, 'OK');
 });
 
-buildGuard();
-
 // Never leave the seeded admin with MFA on for other test files. Test files run
 // as separate processes against a shared schema; reset persistent MFA state and
-// clear in-memory auth caches after this file finishes.
+// clear in-memory auth caches after this file finishes. Registered before
+// buildGuard(); pool close ordering cannot trap us, and pool.close() is safe to
+// call more than once. Nothing here re-opens a pool after it is closed.
 after(async () => {
   adminHasMfa = false;
   tokenCache.clear();
@@ -97,8 +97,12 @@ after(async () => {
   } catch {
     // Database may already be torn down; in-memory state is still reset and
     // each DB test file resets + reseeds via buildBeforeTests()() anyway.
+  } finally {
+    try { await pool.close(); } catch {}
   }
 });
+
+buildGuard();
 
 test('patient registration issues a unique 4-digit numeric access code', async () => {
   const token = await login();
