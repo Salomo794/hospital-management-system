@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # Hospital Management System — single-container deployment.
 #
 # The server requires MySQL (config/mysqlPool.js) and AppJet hosting provides no
