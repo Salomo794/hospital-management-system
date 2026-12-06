@@ -27,7 +27,7 @@ router.get('/forecast', authenticate, authorize(...OPERATIONS_ROLES), async (req
     // 1) Next 7 day appointment load, predicted from weekday history over last 6 weeks
     const [history] = await pool.query(
       `SELECT appointment_date, COUNT(*) as count FROM appointments
-       WHERE appointment_date >= date(?, '-42 days') AND appointment_date < ?
+       WHERE appointment_date >= DATE_SUB(?, INTERVAL 42 DAY) AND appointment_date < ?
        GROUP BY appointment_date`,
       [today, today]
     );
@@ -76,11 +76,11 @@ router.get('/forecast', authenticate, authorize(...OPERATIONS_ROLES), async (req
     const totalBeds = wardRows.reduce((s, w) => s + w.total, 0);
     const totalOccupied = wardRows.reduce((s, w) => s + w.occupied, 0);
     const [discharged7] = await pool.query(
-      'SELECT COUNT(*) as count FROM admissions WHERE status = ? AND discharge_date >= date(?, \'-7 days\')',
+      'SELECT COUNT(*) as count FROM admissions WHERE status = ? AND discharge_date >= DATE_SUB(?, INTERVAL 7 DAY)',
       ['discharged', today]
     );
     const [admitted7] = await pool.query(
-      "SELECT COUNT(*) as count FROM admissions WHERE date(admission_date) >= date(?, '-7 days')",
+      "SELECT COUNT(*) as count FROM admissions WHERE DATE(admission_date) >= DATE_SUB(?, INTERVAL 7 DAY)",
       [today]
     );
     const bedForecast = {
