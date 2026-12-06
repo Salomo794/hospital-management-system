@@ -65,13 +65,35 @@ const allowedOrigins = process.env.NODE_ENV === 'production'
 
 app.disable('x-powered-by');
 app.use(helmet());
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
-    return callback(new Error('Origin is not allowed by CORS'));
-  },
-  credentials: false,
-}));
+
+// Browsers attach an Origin header to same-origin POST/PUT/PATCH/DELETE requests
+// as well as cross-origin ones. An allowlist built only from CORS_ORIGINS would
+// therefore reject the single-page client that this very server serves, turning
+// every write from the deployed UI into a 500. Same-origin means the origin's
+// host is the host the request was addressed to, so no extra trust is granted;
+// any other origin still has to be listed explicitly.
+function isSameOriginRequest(origin, req) {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.host === String(req.headers.host || '');
+  } catch (_) {
+    return false;
+  }
+}
+
+app.use((req, res, next) => {
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.has(origin) || isSameOriginRequest(origin, req)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin is not allowed by CORS'));
+    },
+    credentials: false,
+  })(req, res, next);
+});
 
 morgan.token('safe-url', req => req.path);
 if (process.env.NODE_ENV !== 'test') {
