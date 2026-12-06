@@ -417,15 +417,17 @@ test('payment methods are published to the client and accepted when recorded', a
     .expect(400);
 
   // The database constraint is the last line of defence for a non-API writer.
-  assert.throws(
-    () => pool.sqlite
-      .prepare(
-        `INSERT INTO payments
-         (uuid, payment_number, bill_id, patient_id, amount, payment_method, received_by)
-         VALUES (?, ?, ?, ?, 1, 'cryptocurrency', NULL)`
-      )
-      .run(randomUUID(), `PAY-BAD-${Date.now()}`, bill.body.id, patient.body.patient.id),
-    /CHECK constraint failed/i
+  await assert.rejects(
+    () => pool.query(
+      `INSERT INTO payments
+       (uuid, payment_number, bill_id, patient_id, amount, payment_method, received_by)
+       VALUES (?, ?, ?, ?, 1, 'cryptocurrency', NULL)`,
+      [randomUUID(), `PAY-BAD-${Date.now()}`, bill.body.id, patient.body.patient.id]
+    ),
+    error => error.code === 'ER_CHECK_CONSTRAINT_VIOLATED'
+      || Number(error.errno) === 3819
+      || /check constraint/i.test(error.message),
+    'the payments CHECK constraint must reject an unknown payment method'
   );
 });
 
